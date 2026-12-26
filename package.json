@@ -18,6 +18,6 @@
     "docker:test": "node scripts/docker-test.js"
   },
   "devDependencies": {
-    "eslint": "^8.57.0"
+    "eslint": "^10.17.0"
   }
 }
