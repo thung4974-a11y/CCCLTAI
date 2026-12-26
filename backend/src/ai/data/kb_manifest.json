@@ -1,0 +1,128 @@
+{
+  "updated_at": "2026-12-26T10:00:52.352Z",
+  "file_count": 14,
+  "chunk_count": 42,
+  "access_distribution": {
+    "public": 29,
+    "internal": 10,
+    "management": 3
+  },
+  "embedding_model": "gemini-embedding-001",
+  "corpus_hash": "fe4dfa0fab27184ef28d8f3fc211eed9911b39c87a7aac72e5b202e5380ba9c2",
+  "embeddings_cache_path": "embeddings_cache.json",
+  "embeddings_status": "fallback_no_key",
+  "documents": [
+    {
+      "doc_id": "COM-10-RANKS",
+      "title": "Quy chế hoa hồng và thăng cấp 10 bậc Ban Kinh doanh",
+      "category": "commission",
+      "access_level": "internal",
+      "source_path": "01_commission_career/01_quy_che_hoa_hong_10_bac.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "SOP-BOOKING-8F",
+      "title": "SOP nhập khách 8 trường, xác thực cọc 50% và khắc huy chương",
+      "category": "sop",
+      "access_level": "internal",
+      "source_path": "02_sop_operations/01_sop_nhap_khach_8_truong.md",
+      "chunks": 2
+    },
+    {
+      "doc_id": "SOP-OPS-CAR-HDV",
+      "title": "SOP điều phối slot ô tô, sức chứa đoàn và phân công HDV",
+      "category": "sop",
+      "access_level": "internal",
+      "source_path": "02_sop_operations/02_sop_dieu_phoi_xe_va_hdv.md",
+      "chunks": 2
+    },
+    {
+      "doc_id": "POL-BOOKING-2026",
+      "title": "Chính sách đặt cọc 50%, hoàn hủy, đổi lịch và voucher",
+      "category": "policy",
+      "access_level": "public",
+      "source_path": "03_policies_safety/01_chinh_sach_coc_hoan_huy_voucher.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "POL-SAFETY-GEAR",
+      "title": "Quy định an toàn trekking và danh sách đồ dùng cần mang",
+      "category": "policy",
+      "access_level": "public",
+      "source_path": "03_policies_safety/02_an_toan_trekking_va_do_can_mang.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "REV-TREKKING-2026",
+      "title": "Tổng hợp đánh giá (review) khách hàng các tuyến trekking",
+      "category": "review",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/reviews_khach_hang.md",
+      "chunks": 4
+    },
+    {
+      "doc_id": "ROUTE-BACHMOC",
+      "title": "Hồ sơ tuyến trekking Bạch Mộc Lương Tử / Ky Quan San (3N2Đ)",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_bach_moc.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-HAMLON",
+      "title": "Hồ sơ tuyến trekking Núi Hàm Lợn (1 ngày)",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_ham_lon.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-LAOTHAN",
+      "title": "Hồ sơ tuyến trekking Đỉnh Lảo Thẩn (2N1Đ)",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_lao_than.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-TALIENSON",
+      "title": "Hồ sơ tuyến trekking Đỉnh Tả Liên Sơn (3N2Đ)",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_ta_lien_son.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-TAXUA",
+      "title": "Hồ sơ tuyến trekking Đỉnh Tà Xùa (2N1Đ)",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_ta_xua.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "FAQ-PUBLIC",
+      "title": "Câu hỏi thường gặp dành cho khách hàng (FAQ Public)",
+      "category": "faq",
+      "access_level": "public",
+      "source_path": "05_faq/faq_khach_hang.md",
+      "chunks": 4
+    },
+    {
+      "doc_id": "FAQ-INTERNAL",
+      "title": "Câu hỏi thường gặp nội bộ dành cho Sale và HDV",
+      "category": "faq",
+      "access_level": "internal",
+      "source_path": "05_faq/faq_sale_hdv.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "FIN-ADMIN-RULES",
+      "title": "Quy chuẩn tính doanh thu, chi phí 8 hạng mục và phân quyền quản trị",
+      "category": "finance",
+      "access_level": "management",
+      "source_path": "06_management_finance/quy_chuan_tai_chinh_admin.md",
+      "chunks": 3
+    }
+  ]
+}
