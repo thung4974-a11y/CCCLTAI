@@ -1,0 +1,166 @@
+[
+  {
+    "code": "s1",
+    "position": "Sale 1",
+    "tier": "Cấp 1",
+    "personal_rate": 0.08,
+    "team_rate": 0.0,
+    "commission_text": "8% (cá nhân)",
+    "is_leader": false,
+    "target_monthly_revenue_vnd": 0,
+    "required_subordinates": null,
+    "achieve_condition": "Pass phỏng vấn đầu vào",
+    "fail_condition": "< 500.000đ",
+    "fail_condition_vnd": 500000
+  },
+  {
+    "code": "s2",
+    "position": "Sale 2",
+    "tier": "Cấp 1",
+    "personal_rate": 0.09,
+    "team_rate": 0.0,
+    "commission_text": "9% (cá nhân)",
+    "is_leader": false,
+    "target_monthly_revenue_vnd": 2500000,
+    "required_subordinates": null,
+    "achieve_condition": "2,5tr doanh thu / tháng",
+    "fail_condition": "< 700.000đ",
+    "fail_condition_vnd": 700000
+  },
+  {
+    "code": "s3",
+    "position": "Sale 3",
+    "tier": "Cấp 1",
+    "personal_rate": 0.10,
+    "team_rate": 0.0,
+    "commission_text": "10% (cá nhân)",
+    "is_leader": false,
+    "target_monthly_revenue_vnd": 3000000,
+    "required_subordinates": null,
+    "achieve_condition": "3tr doanh thu / tháng",
+    "fail_condition": "< 1.000.000đ",
+    "fail_condition_vnd": 1000000
+  },
+  {
+    "code": "s4",
+    "position": "Sale 4",
+    "tier": "Cấp 1",
+    "personal_rate": 0.09,
+    "team_rate": 0.02,
+    "commission_text": "9% (cá nhân) + 2% (đội nhóm)",
+    "is_leader": false,
+    "target_monthly_revenue_vnd": 3000000,
+    "required_subordinates": {
+      "rank": "s1",
+      "count": 2,
+      "label": "2 Sale 1 (2s1)"
+    },
+    "achieve_condition": "3tr doanh thu / tháng + kèm 2 Sale 1 (2s1)",
+    "fail_condition": "< 1.700.000đ",
+    "fail_condition_vnd": 1700000
+  },
+  {
+    "code": "s5",
+    "position": "Sale 5",
+    "tier": "Cấp 1",
+    "personal_rate": 0.095,
+    "team_rate": 0.025,
+    "commission_text": "9.5% (cá nhân) + 2.5% (đội nhóm)",
+    "is_leader": false,
+    "target_monthly_revenue_vnd": 9000000,
+    "required_subordinates": {
+      "rank": "s3",
+      "count": 2,
+      "label": "2 Sale 3 (2s3)"
+    },
+    "achieve_condition": "9tr doanh thu / tháng + kèm 2 Sale 3 (2s3)",
+    "fail_condition": "< 5.000.000đ",
+    "fail_condition_vnd": 5000000
+  },
+  {
+    "code": "sl1",
+    "position": "Sale Leader 1",
+    "tier": "Cấp 2",
+    "personal_rate": 0.10,
+    "team_rate": 0.04,
+    "commission_text": "10% (cá nhân) + 4% (đội nhóm)",
+    "is_leader": true,
+    "target_monthly_revenue_vnd": 6000000,
+    "required_subordinates": {
+      "rank": "s4_s5",
+      "count": 2,
+      "label": "2 Sale 4/5 (2s4,5)"
+    },
+    "achieve_condition": "Phát triển 2 Sale 4/5 (2s4,5) + đạt chỉ tiêu văn phòng",
+    "fail_condition": "< 6tr DT",
+    "fail_condition_vnd": 6000000
+  },
+  {
+    "code": "sl2",
+    "position": "Sale Leader 2",
+    "tier": "Cấp 2",
+    "personal_rate": 0.10,
+    "team_rate": 0.05,
+    "commission_text": "10% (cá nhân) + 5% (đội nhóm)",
+    "is_leader": true,
+    "target_monthly_revenue_vnd": 7000000,
+    "required_subordinates": null,
+    "achieve_condition": "Duy trì chỉ tiêu văn phòng",
+    "fail_condition": "< 7tr DT",
+    "fail_condition_vnd": 7000000
+  },
+  {
+    "code": "sl3",
+    "position": "Sale Leader 3",
+    "tier": "Cấp 2",
+    "personal_rate": 0.10,
+    "team_rate": 0.06,
+    "commission_text": "10% (cá nhân) + 6% (đội nhóm)",
+    "is_leader": true,
+    "target_monthly_revenue_vnd": 8000000,
+    "required_subordinates": {
+      "rank": "s4_s5",
+      "count": 4,
+      "label": "4 Sale 4/5 (4s4,5)"
+    },
+    "achieve_condition": "Phát triển 4 Sale 4/5 (4s4,5) + đạt chỉ tiêu mới",
+    "fail_condition": "< 8tr DT",
+    "fail_condition_vnd": 8000000
+  },
+  {
+    "code": "sl4",
+    "position": "Sale Leader 4",
+    "tier": "Cấp 2",
+    "personal_rate": 0.10,
+    "team_rate": 0.07,
+    "commission_text": "10% (cá nhân) + 7% (đội nhóm)",
+    "is_leader": true,
+    "target_monthly_revenue_vnd": 8000000,
+    "required_subordinates": {
+      "rank": "sl",
+      "count": 1,
+      "label": "1 Sale Leader cấp dưới (1sl)"
+    },
+    "achieve_condition": "Phát triển 1 Sale Leader cấp dưới (1sl) + duy trì chỉ tiêu",
+    "fail_condition": "< 8tr DT",
+    "fail_condition_vnd": 8000000
+  },
+  {
+    "code": "sl5",
+    "position": "Sale Leader 5",
+    "tier": "Cấp 2",
+    "personal_rate": 0.10,
+    "team_rate": 0.08,
+    "commission_text": "10% (cá nhân) + 8% (đội nhóm)",
+    "is_leader": true,
+    "target_monthly_revenue_vnd": 10000000,
+    "required_subordinates": {
+      "rank": "sl",
+      "count": 2,
+      "label": "2 Sale Leader cấp dưới (2sl)"
+    },
+    "achieve_condition": "Phát triển 2 Sale Leader cấp dưới (2sl) + đạt chỉ tiêu vùng",
+    "fail_condition": "< 10tr DT",
+    "fail_condition_vnd": 10000000
+  }
+]

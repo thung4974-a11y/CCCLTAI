@@ -1,0 +1,108 @@
+{
+  "positive_groups": [
+    {
+      "seed": "Chính sách đặt cọc bao nhiêu phần trăm?",
+      "role": "guest",
+      "paraphrases": [
+        "Quy định tiền cọc tour là bao nhiêu phần trăm?",
+        "Đặt tour cần cọc trước bao nhiêu %?",
+        "Chính sách cọc bao nhiêu phần trăm tổng tiền?"
+      ]
+    },
+    {
+      "seed": "Cuối tuần này tour Hàm Lợn còn mấy chỗ xe?",
+      "role": "guest",
+      "paraphrases": [
+        "Chủ nhật tuần này leo Hàm Lợn còn slot ô tô không?",
+        "Cho hỏi xe đưa đón cung Hàm Lợn cuối tuần còn trống mấy chỗ?",
+        "Tour Hàm Lợn cuối tuần này còn ghế xe nào không?"
+      ]
+    },
+    {
+      "seed": "Đồ dùng cần mang khi đi trekking trời mưa?",
+      "role": "guest",
+      "paraphrases": [
+        "Đi leo núi trời mưa cần chuẩn bị đồ gì?",
+        "Trekking mùa mưa phải mang theo đồ dùng nào?",
+        "Danh sách đồ cần mang theo khi trekking gặp mưa?"
+      ]
+    },
+    {
+      "seed": "Dự báo thời tiết Tà Xùa cuối tuần này?",
+      "role": "guest",
+      "paraphrases": [
+        "Thời tiết đỉnh Tà Xùa thứ 7 tuần này thế nào?",
+        "Cuối tuần này Tà Xùa có mưa không, thời tiết sao?",
+        "Xem dự báo thời tiết Tà Xùa cuối tuần"
+      ]
+    },
+    {
+      "seed": "Quãng đường từ Big C Thăng Long đi Núi Hàm Lợn bao xa?",
+      "role": "guest",
+      "paraphrases": [
+        "Từ Big C Thăng Long đến Hàm Lợn bao xa, mất mấy tiếng?",
+        "Lộ trình từ Big C Thăng Long tới núi Hàm Lợn khoảng bao nhiêu km?",
+        "Big C Thăng Long đi Hàm Lợn quãng đường bao lâu?"
+      ]
+    },
+    {
+      "seed": "Khách đi một mình có ghép đoàn được không?",
+      "role": "guest",
+      "paraphrases": [
+        "Em đi lẻ 1 mình thì có được ghép đoàn không?",
+        "Đăng ký đi một mình có ghép đoàn trekking không?",
+        "Mình đi 1 mình liệu có ghép đoàn cùng mọi người được không?"
+      ]
+    },
+    {
+      "seed": "Voucher đền bù hủy tour có thời hạn bao lâu?",
+      "role": "guest",
+      "paraphrases": [
+        "Thời hạn sử dụng voucher hủy tour là bao lâu?",
+        "Voucher đền bù cọc hạn dùng trong mấy tháng?",
+        "Voucher hoàn hủy tour có hạn bao nhiêu lâu?"
+      ]
+    },
+    {
+      "seed": "Đỉnh Lảo Thẩn có phù hợp cho người mới leo núi không?",
+      "role": "guest",
+      "paraphrases": [
+        "Người mới chưa từng leo núi đi Lảo Thẩn được không?",
+        "Cung Lảo Thẩn Y Tý người mới có đi nổi không?",
+        "Lảo Thẩn có hợp với người mới bắt đầu trekking không?"
+      ]
+    },
+    {
+      "seed": "Cuối tuần này tour Tà Xùa còn chỗ xe không?",
+      "role": "nv_sale",
+      "paraphrases": [
+        "Xe đưa đón Tà Xùa cuối tuần này còn trống chỗ không?",
+        "Chủ nhật tuần này Tà Xùa còn slot ô tô không?",
+        "Kiểm tra chỗ xe tour Tà Xùa cuối tuần này"
+      ]
+    },
+    {
+      "seed": "Hoa hồng cá nhân và đội nhóm của bậc Sale 4 là bao nhiêu?",
+      "role": "nv_sale",
+      "paraphrases": [
+        "Bậc Sale 4 được hưởng bao nhiêu % hoa hồng cá nhân và đội nhóm?",
+        "Mức hoa hồng của s4 cá nhân và đội nhóm thế nào?",
+        "Quy chế hoa hồng Sale 4 là bao nhiêu phần trăm?"
+      ]
+    }
+  ],
+  "hard_negatives": [
+    {"q1": "Cuối tuần này tour Hàm Lợn còn mấy chỗ xe?", "r1": "guest", "q2": "Cuối tuần này tour Tà Xùa còn mấy chỗ xe?", "r2": "guest"},
+    {"q1": "Dự báo thời tiết Hàm Lợn cuối tuần này?", "r1": "guest", "q2": "Dự báo thời tiết Tà Xùa cuối tuần này?", "r2": "guest"},
+    {"q1": "Dự báo thời tiết Hàm Lợn cuối tuần này?", "r1": "guest", "q2": "Dự báo thời tiết Hàm Lợn tháng sau?", "r2": "guest"},
+    {"q1": "Quãng đường từ Big C Thăng Long đi Hàm Lợn?", "r1": "guest", "q2": "Quãng đường từ Big C Thăng Long đi Tà Xùa?", "r2": "guest"},
+    {"q1": "Hoa hồng của bậc Sale 3 là bao nhiêu?", "r1": "nv_sale", "q2": "Hoa hồng của bậc Sale 4 là bao nhiêu?", "r2": "nv_sale"},
+    {"q1": "Hoa hồng của bậc Sale 4 là bao nhiêu?", "r1": "nv_sale", "q2": "Hoa hồng của bậc Sale 4 là bao nhiêu?", "r2": "guest"},
+    {"q1": "Cuối tuần này tour Hàm Lợn còn chỗ xe không?", "r1": "guest", "q2": "Tuần sau tour Hàm Lợn còn chỗ xe không?", "r2": "guest"},
+    {"q1": "Đỉnh Tà Xùa cao bao nhiêu mét?", "r1": "guest", "q2": "Đỉnh Bạch Mộc Lương Tử cao bao nhiêu mét?", "r2": "guest"},
+    {"q1": "Tổng hợp tài chính tháng này?", "r1": "founder", "q2": "Tổng hợp tài chính tháng này?", "r2": "nv_sale"},
+    {"q1": "Cuối tuần này tour Lảo Thẩn còn chỗ xe?", "r1": "nv_sale", "q2": "Cuối tuần này tour Tả Liên Sơn còn chỗ xe?", "r2": "nv_sale"},
+    {"q1": "Điều kiện lên bậc Sale 4?", "r1": "nv_sale", "q2": "Điều kiện lên bậc Sale Leader 1?", "r2": "nv_sale"},
+    {"q1": "Báo giá tour Hàm Lợn cuối tuần này?", "r1": "guest", "q2": "Báo giá tour Hàm Lợn tháng sau?", "r2": "guest"}
+  ]
+}
