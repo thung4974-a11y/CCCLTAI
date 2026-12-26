@@ -1,0 +1,92 @@
+# Docker Compose for LOCAL testing & verification ONLY (Option B2: single Node.js 18 app + MySQL 8).
+# Production on cPanel does NOT use Docker (remains a single Node 18.20.8 Setup Node.js App).
+# Copy .env.docker.example -> .env.docker and fill placeholder values before running.
+# All published ports bind strictly to 127.0.0.1.
+
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Thiếu MYSQL_ROOT_PASSWORD trong .env.docker}
+      MYSQL_DATABASE: ${DB_NAME:?Thiếu DB_NAME trong .env.docker}
+      MYSQL_USER: ${DB_USER:?Thiếu DB_USER trong .env.docker}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Thiếu DB_PASSWORD trong .env.docker}
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-3307}:3306"
+    volumes:
+      - touros_mysql_data:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./database/migrations/010_ai_v2_hitl_and_notifications.sql:/docker-entrypoint-initdb.d/02_migration_010_ai_v2.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  seed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ${DB_USER:?Thiếu DB_USER trong .env.docker}
+      DB_PASSWORD: ${DB_PASSWORD:?Thiếu DB_PASSWORD trong .env.docker}
+      DB_NAME: ${DB_NAME:?Thiếu DB_NAME trong .env.docker}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?Thiếu DEMO_PASSWORD (tối thiểu 10 ký tự) trong .env.docker}
+    command: ["node", "scripts/seed-matxanh-demo.js", "--seed-only", "--confirm-matxanh-db"]
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-4000}
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ${DB_USER:?Thiếu DB_USER trong .env.docker}
+      DB_PASSWORD: ${DB_PASSWORD:?Thiếu DB_PASSWORD trong .env.docker}
+      DB_NAME: ${DB_NAME:?Thiếu DB_NAME trong .env.docker}
+      JWT_SECRET: ${JWT_SECRET:?Thiếu JWT_SECRET trong .env.docker}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Thiếu JWT_REFRESH_SECRET trong .env.docker}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?Thiếu PII_ENCRYPTION_KEY (64 hex chars) trong .env.docker}
+      CORS_ORIGIN: http://127.0.0.1:${APP_HOST_PORT:-4000}
+      ENABLE_AUTO_UNMASK: "false"
+      AI_DEMO_MODE: ${AI_DEMO_MODE:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+      SEMANTIC_CACHE_ENABLED: ${SEMANTIC_CACHE_ENABLED:-true}
+      HITL_DRAFT_TTL_MINUTES: ${HITL_DRAFT_TTL_MINUTES:-10}
+      NOTIFY_MODE: ${NOTIFY_MODE:-dry_run}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    ports:
+      - "127.0.0.1:${APP_HOST_PORT:-4000}:${PORT:-4000}"
+
+  adminer:
+    image: adminer:4
+    profiles: ["tools"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${ADMINER_HOST_PORT:-8080}:8080"
+
+volumes:
+  touros_mysql_data:

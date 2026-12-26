@@ -1,0 +1,27 @@
+* text=auto
+
+# Keep LF line endings for Docker, shell, CI YAML, and SQL scripts
+Dockerfile text eol=lf
+*.dockerfile text eol=lf
+docker-compose.yml text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sql text eol=lf
+.env.example text eol=lf
+.env.docker.example text eol=lf
+
+# Windows scripts keep CRLF
+*.ps1 text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.docx binary
+*.zip binary
+*.woff binary
+*.woff2 binary
