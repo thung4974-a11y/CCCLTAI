@@ -1,0 +1,23 @@
+{
+  "name": "touros-ai-workspace",
+  "version": "2.0.0",
+  "private": true,
+  "description": "TourOS AI V2 (Single Node.js 18 App — Option B2) workspace tooling for lint, CI tests, secret scanning, packaging, and local Docker verification.",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "lint": "eslint backend/app.js backend/server.js \"backend/src/**/*.js\" \"backend/scripts/**/*.js\" \"scripts/**/*.js\"",
+    "test:ci": "node scripts/run-ci-tests.js",
+    "scan:secrets": "node scripts/scan-secrets.js",
+    "build:all": "npm --prefix frontend run build && node scripts/sync-public.js",
+    "package:deploy": "node scripts/package-deploy.js",
+    "docker:up": "docker compose --env-file .env.docker up -d --build",
+    "docker:down": "docker compose --env-file .env.docker down",
+    "docker:seed": "docker compose --env-file .env.docker run --rm seed",
+    "docker:test": "node scripts/docker-test.js"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.0"
+  }
+}
