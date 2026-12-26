@@ -1,0 +1,33 @@
+{
+  "name": "touros-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "ai:ingest": "node src/ai/scripts/ingest.js",
+    "eval:rag": "node src/ai/scripts/evalRag.js",
+    "db:seed-matxanh": "node scripts/seed-matxanh-demo.js",
+    "test": "node tests/commission.test.js && node tests/policy_parity.test.js && node tests/operations_role.test.js && node tests/payroll_smart_merge.test.js && node tests/booking_payment.test.js && node tests/booking_note.test.js && node tests/revenue_date_filter.test.js && node tests/schema_parity.test.js && node tests/schedule_revenue_parity.test.js && node tests/calendar_past_tours.test.js && node tests/deposit_proof_bill.test.js && node tests/schedule_month_filter.test.js && node tests/dashboard_month_filter.test.js && node tests/tour_month_list.test.js && node tests/capacity_guard.test.js && node tests/finance_month.test.js && node tests/dept_members_and_medal.test.js && node tests/revenue_audit_parity.test.js && node tests/business_analytics.test.js && node tests/money_input_telex.test.js && node tests/booking_access.test.js && node tests/tour_commission_parity.test.js && node tests/receivables.test.js && node tests/dash_cost_option_c.test.js && node tests/leader_sale_column.test.js && node tests/booking_multiple_bills.test.js && node tests/verify_package_and_startup.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^8.6.2",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.3.0",
+    "mysql2": "^3.11.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.4"
+  }
+}
