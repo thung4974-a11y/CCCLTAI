@@ -2,7 +2,7 @@
 # Production deployment on cPanel remains a single Node.js 18.20.8 app (deploy/touros_backend.zip).
 
 # ── Stage 1: Build Frontend SPA (React + Vite + bundled Leaflet) ────────────
-FROM node:18-slim AS frontend-builder
+FROM node:26-slim AS frontend-builder
 
 WORKDIR /src/frontend
 COPY frontend/package*.json ./
@@ -11,7 +11,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ── Stage 2: Runtime (Single Node.js 18 App, non-root user) ─────────────────
-FROM node:18-slim AS runtime
+FROM node:26-slim AS runtime
 
 ENV NODE_ENV=production
 ENV PORT=4000
