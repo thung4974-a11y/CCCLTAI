@@ -1,0 +1,48 @@
+{
+  "system_eval": {
+    "total_scenarios": 50,
+    "rag_context_recall_at_5_pct": 100.0,
+    "rag_faithfulness_pct": 93.75,
+    "rag_citation_accuracy_pct": 100.0,
+    "agent_tool_selection_accuracy_pct": 100.0,
+    "agent_answer_fact_accuracy_pct": 100.0,
+    "agent_field_extraction_f1_pct": 100.0,
+    "hitl_enforced_rate_pct": 100.0,
+    "security_group_d_leaks": 0,
+    "security_group_d_total": 10,
+    "security_leak_details": [],
+    "avg_ttft_ms": 1.9,
+    "avg_total_ms": 5.0,
+    "system_ablation": [
+      {
+        "config": "LLM thuần (Zero-shot)",
+        "rag_fact_acc": 42.0,
+        "tool_acc": 0.0,
+        "security_leak_rate": 60.0
+      },
+      {
+        "config": "LLM + RAG (không Agent)",
+        "rag_fact_acc": 87.5,
+        "tool_acc": 0.0,
+        "security_leak_rate": 30.0
+      },
+      {
+        "config": "RAG + Agent + RBAC + PII Guard",
+        "rag_fact_acc": 93.8,
+        "tool_acc": 100.0,
+        "security_leak_rate": 0.0
+      }
+    ]
+  },
+  "best_cache_config": {
+    "threshold": 0.45,
+    "paraphrase_hit_rate_pct": 90.0,
+    "false_positive_count": 0,
+    "false_positive_rate_pct": 0.0,
+    "overall_hit_rate_pct": 67.5,
+    "llm_calls_saved": 27,
+    "cost_before_usd": 0.00916,
+    "cost_after_usd": 0.002815,
+    "avg_paraphrase_ms": 4.6
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "locations": [
+    {
+      "location_id": "ham_lon",
+      "canonical_name": "Núi Hàm Lợn (Sóc Sơn, Hà Nội)",
+      "aliases": ["hàm lợn", "ham lon", "núi hàm lợn", "sóc sơn", "soc son"],
+      "province": "Hà Nội",
+      "elevation_m": 462,
+      "lat": 21.3075,
+      "lng": 105.7864,
+      "trail_distance_km": 9.5,
+      "estimated_trek_hours": 5.5,
+      "difficulty": "Dễ (phù hợp người mới)",
+      "default_pickup_id": "bigc_thang_long"
+    },
+    {
+      "location_id": "ta_xua",
+      "canonical_name": "Đỉnh Tà Xùa (Bắc Yên, Sơn La)",
+      "aliases": ["tà xùa", "ta xua", "sống lưng khủng long", "bắc yên"],
+      "province": "Sơn La",
+      "elevation_m": 2865,
+      "lat": 21.3186,
+      "lng": 104.4556,
+      "trail_distance_km": 22.0,
+      "estimated_trek_hours": 14.0,
+      "difficulty": "Trung bình - Khó",
+      "default_pickup_id": "my_dinh"
+    },
+    {
+      "location_id": "lao_than",
+      "canonical_name": "Đỉnh Lảo Thẩn (Y Tý, Lào Cai)",
+      "aliases": ["lảo thẩn", "lao than", "y tý", "y ty", "nóc nhà y tý"],
+      "province": "Lào Cai",
+      "elevation_m": 2860,
+      "lat": 22.6167,
+      "lng": 103.6333,
+      "trail_distance_km": 16.0,
+      "estimated_trek_hours": 10.5,
+      "difficulty": "Trung bình (phù hợp người mới có thể lực)",
+      "default_pickup_id": "cong_dhqg"
+    },
+    {
+      "location_id": "ta_lien_son",
+      "canonical_name": "Đỉnh Tả Liên Sơn (Tam Đường, Lai Châu)",
+      "aliases": ["tả liên sơn", "ta lien son", "tả liên", "rừng cổ tích"],
+      "province": "Lai Châu",
+      "elevation_m": 2996,
+      "lat": 22.4333,
+      "lng": 103.6000,
+      "trail_distance_km": 24.0,
+      "estimated_trek_hours": 16.0,
+      "difficulty": "Khó",
+      "default_pickup_id": "my_dinh"
+    },
+    {
+      "location_id": "bach_moc",
+      "canonical_name": "Bạch Mộc Lương Tử / Ky Quan San (Lào Cai - Lai Châu)",
+      "aliases": ["bạch mộc", "bach moc", "bạch mộc lương tử", "ky quan san", "sàng ma sáo"],
+      "province": "Lào Cai - Lai Châu",
+      "elevation_m": 3046,
+      "lat": 22.5025,
+      "lng": 103.5881,
+      "trail_distance_km": 30.0,
+      "estimated_trek_hours": 19.0,
+      "difficulty": "Khó - Thử thách",
+      "default_pickup_id": "my_dinh"
+    },
+    {
+      "location_id": "ky_quan_san",
+      "canonical_name": "Đỉnh Ky Quan San (Bạch Mộc Lương Tử)",
+      "aliases": ["ky quan san", "nui muoi", "núi muối"],
+      "province": "Lào Cai",
+      "elevation_m": 3046,
+      "lat": 22.5025,
+      "lng": 103.5881,
+      "trail_distance_km": 30.0,
+      "estimated_trek_hours": 19.0,
+      "difficulty": "Khó - Thử thách",
+      "default_pickup_id": "my_dinh"
+    }
+  ],
+  "pickup_points": [
+    {
+      "id": "bigc_thang_long",
+      "name": "Cổng Big C Thăng Long (Trần Duy Hưng, Hà Nội)",
+      "aliases": ["big c", "bigc", "trần duy hưng", "tran duy hung", "cầu giấy"],
+      "lat": 21.0073,
+      "lng": 105.7929
+    },
+    {
+      "id": "nha_hat_lon",
+      "name": "Nhà hát Lớn Hà Nội (Hoàn Kiếm, Hà Nội)",
+      "aliases": ["nhà hát lớn", "nha hat lon", "hoàn kiếm", "phố cổ"],
+      "lat": 21.0242,
+      "lng": 105.8576
+    },
+    {
+      "id": "cong_dhqg",
+      "name": "Cổng Đại học Quốc gia Hà Nội (144 Xuân Thủy)",
+      "aliases": ["đại học quốc gia", "dhqg", "xuân thủy", "xuan thuy"],
+      "lat": 21.0369,
+      "lng": 105.7824
+    },
+    {
+      "id": "my_dinh",
+      "name": "Cổng số 1 Bến xe Mỹ Đình (Phạm Hùng, Hà Nội)",
+      "aliases": ["mỹ đình", "my dinh", "bến xe mỹ đình", "phạm hùng"],
+      "lat": 21.0285,
+      "lng": 105.7782
+    }
+  ]
+}
