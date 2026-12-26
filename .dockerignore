@@ -1,0 +1,50 @@
+# Version control & editor metadata
+.git
+.github
+.gitignore
+.gitattributes
+desktop.ini
+.DS_Store
+
+# Environment secrets (NEVER copy into Docker image)
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!.env.docker.example
+!backend/.env.example
+
+# Dependencies & local build outputs
+**/node_modules
+frontend/dist
+backend/public
+.pytest_cache
+**/*.log
+
+# Archives, docs, reference Python service, and heavy test artifacts
+*.zip
+deploy/
+docs/
+eval/
+ai-service/
+backend/tests/
+frontend/tests/
+test-results/
+playwright-report/
+
+# Local SQL dumps & legacy admin reset scripts (only canonical schema, seed, and migrations are included via Dockerfile)
+*.dump.sql
+*.sql.bak
+*nhnoirtm*.sql
+database/clean_reset.sql
+database/create_admin.sql
+
+# Real uploaded bills (keep directory placeholder only)
+backend/uploads/bills/*
+!backend/uploads/bills/.gitkeep
+
+# Regenerable embedding cache
+backend/src/ai/data/embeddings_cache.json
