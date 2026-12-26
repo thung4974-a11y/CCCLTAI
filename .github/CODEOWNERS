@@ -1,8 +1,35 @@
-# Mỗi dòng: đường dẫn, rồi tên đăng nhập GitHub của người rà soát
-*             @tv3-username
-/rag/         @tv4-username
-/agent/       @tv2-username
-/cache/       @truong-nhom-username
-/tests/       @truong-nhom-username
-/.github/     @tv3-username
-/docs/        @tv3-username
+# CODEOWNERS — Khớp cấu trúc thư mục hiện tại theo bảng rà soát chéo của nhóm:
+# - Cấu hình GitHub, CI, tài liệu, giao diện: Trần Tiến Hùng (@thung4974-a11y)        — rà soát: Cao Tiến Bách (@caotienbach530-beep)
+# - RAG và dữ liệu:                          Nguyễn Tuấn Minh (@Lervan)             — rà soát: Nguyễn Đức Tài (@ductaik6)
+# - Agent và tool:                           Cao Tiến Bách (@caotienbach530-beep)   — rà soát: Nguyễn Tuấn Minh (@Lervan)
+# - Semantic cache & kiểm thử:               Nguyễn Đức Tài (@ductaik6)           — rà soát: Trần Tiến Hùng (@thung4974-a11y)
+#
+# Lưu ý cú pháp GitHub CODEOWNERS: KHÔNG đặt comment cùng dòng với rule.
+
+# Default owner
+*                                           @thung4974-a11y
+
+# GitHub, CI, Docker, Packaging, Docs, Frontend UI (Hùng / rà soát: Bách)
+/.github/                                   @thung4974-a11y @caotienbach530-beep
+/Dockerfile                                 @thung4974-a11y @caotienbach530-beep
+/docker-compose.yml                         @thung4974-a11y @caotienbach530-beep
+/docs/                                      @thung4974-a11y @caotienbach530-beep
+/frontend/                                  @thung4974-a11y @caotienbach530-beep
+/scripts/                                   @thung4974-a11y @caotienbach530-beep
+/README.md                                  @thung4974-a11y @caotienbach530-beep
+/CONTRIBUTING.md                            @thung4974-a11y @caotienbach530-beep
+
+# RAG, Knowledge Base & Seed Data (Minh / rà soát: Tài)
+/backend/src/ai/rag/                        @Lervan @ductaik6
+/backend/src/ai/data/                       @Lervan @ductaik6
+/database/                                  @Lervan @ductaik6
+
+# Agent, Tools, Guardrails, Notifications & LLM (Bách / rà soát: Minh)
+/backend/src/ai/agent/                      @caotienbach530-beep @Lervan
+/backend/src/ai/notify/                     @caotienbach530-beep @Lervan
+/backend/src/ai/llm/                        @caotienbach530-beep @Lervan
+
+# Semantic Cache, Metrics & Tests (Tài / rà soát: Hùng)
+/backend/src/ai/cache/                      @ductaik6 @thung4974-a11y
+/backend/tests/                             @ductaik6 @thung4974-a11y
+/eval/                                      @ductaik6 @thung4974-a11y
