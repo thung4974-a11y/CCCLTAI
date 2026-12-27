@@ -8,57 +8,74 @@ dist/
 frontend/dist/
 backend/public/
 
-# Environment files & secrets (keep only *.example templates)
+# Environment files & secrets (block ALL .env / *.env / .env.* except *.example templates)
 .env
 .env.*
+*.env
+*.env.*
 !.env.example
 !.env.docker.example
-backend/.env
-backend/.env.*
 !backend/.env.example
-backend/.env.production
-frontend/.env
-frontend/.env.*
+!frontend/.env.example
 *.pem
 *.key
+*.p12
+*.pfx
 
-# Database dumps & legacy SQL files containing real production credentials
+# Database dumps, backups & legacy SQL files containing real production credentials
 deploy/*.sql
+*.dump
 *.dump.sql
 *.sql.bak
+*.sql.gz
+*.bak
+*backup*.sql
+*dump*.sql
 *nhnoirtm*.sql
 database/clean_reset.sql
 database/create_admin.sql
 
-# Legacy internal production docs (do not push to public GitHub repo)
-BAO_CAO_HIEN_TRANG.md
+# Test results, screenshots & reports (do not push generated test outputs or internal reports)
+BAO_CAO_*.md
+docs/BAO_CAO_*.md
+docs/bao-ve/
+ON_TAP_VAN_DAP*
+THOAI_THUYET_TRINH.docx
 TAI_LIEU_CACH_TINH_01_ADMIN.md
 Tour_Web_Database_Management_Audit.docx
-
-# Deployment packages & archives
-*.zip
-deploy/*.zip
-
-# Regenerable AI embedding cache
-backend/src/ai/data/embeddings_cache.json
-
-# Real uploaded payment bills (keep directory placeholder)
-backend/uploads/bills/*
-!backend/uploads/bills/.gitkeep
-backend/uploads/*
-!backend/uploads/bills/
-
-# Logs & OS / tooling junk
-*.log
-.DS_Store
-desktop.ini
-.pytest_cache/
-__pycache__/
-*.py[cod]
-
-# Playwright
+eval/reports/
+test_screenshots/
 /test-results/
 /playwright-report/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Deployment packages & archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+deploy/*.zip
+
+# Regenerable AI embedding cache
+backend/src/ai/data/embeddings_cache.json
+
+# Uploaded files & payment bills (keep directory placeholder)
+/uploads/
+frontend/uploads/
+backend/uploads/*
+!backend/uploads/bills/
+backend/uploads/bills/*
+!backend/uploads/bills/.gitkeep
+
+# Logs & OS / tooling junk
+*.log
+logs/
+.DS_Store
+desktop.ini
+.pytest_cache/
+__pycache__/
+*.py[cod]

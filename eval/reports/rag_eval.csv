@@ -1,6 +1,0 @@
-mode,status,recall_at_1,recall_at_3,recall_at_5,mrr,total
-bm25,fallback_no_key,0.9556,1,1,0.9741,45
-vector,[CHƯA ĐO - cần GEMINI_API_KEY],UNMEASURED,UNMEASURED,UNMEASURED,UNMEASURED,45
-hybrid,fallback_no_key,0.9556,1,1,0.9778,45
-hybrid_rerank,fallback_no_key,0.9556,1,1,0.9778,45
-fallback_tfidf_char,fallback_no_key (không phải Gemini embedding),0.9556,1,1,0.9741,45

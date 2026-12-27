@@ -33,8 +33,14 @@ const COMPOUND_PHRASES = [
   ["chỗ xe", "cho_xe"],
   ["sống lưng khủng long", "song_lung_khung_long"],
   ["đồ cần mang", "do_can_mang"],
+  ["đồ đạc", "do_can_mang"],
+  ["chuẩn bị đồ", "do_can_mang"],
+  ["trang bị", "do_can_mang"],
+  ["gear", "do_can_mang"],
+  ["hành lý", "do_can_mang"],
   ["giày trekking", "giay_trekking"],
   ["áo mưa", "ao_mua"],
+  ["sát giờ", "hoan_huy"],
   ["đội nhóm", "doi_nhom"],
   ["lợi nhuận ròng", "loi_nhuan_rong"],
   ["doanh thu", "doanh_thu"],
@@ -78,6 +84,12 @@ function tokenizeVi(text, includeAsciiFold = true) {
     if (s.includes(phrase) || sFolded.includes(pFold)) {
       compoundsFound.push(token);
     }
+  }
+  if (/\b(?:do dac|gear|trang bi|hanh ly|chuan bi do)\b/.test(sFolded)) {
+    compoundsFound.push("do_can_mang", "giay_trekking", "ao_mua", "gay");
+  }
+  if (/\b(?:sat gio|huy)\b/.test(sFolded) && /\b(?:\d+\s*h|\d+\s*gio|truoc khi di|bo coc|hoan|coc)\b/.test(sFolded)) {
+    compoundsFound.push("hoan_huy", "bo_coc", "dat_coc");
   }
 
   const pctTokens = s.match(/\b\d{1,3}%/g) || [];
@@ -150,7 +162,7 @@ function extractEntitySignature(text) {
   const vouchers = Array.from(new Set(voucherMatches));
 
   const paxMatches = [];
-  const paxRe = /\b(\d+)\s*(?:nguoi|khach|suat)\b/g;
+  const paxRe = /\b(\d+)\s*(?:nguoi|ng|khach|suat|slots?|cho|pax|ban)\b/g;
   let pm;
   while ((pm = paxRe.exec(s)) !== null) {
     paxMatches.push(pm[1]);

@@ -7,6 +7,7 @@
 
 const config = require("./config");
 const geminiClient = require("./llm/geminiClient");
+const openaiClient = require("./llm/openaiClient");
 const { HybridRetriever } = require("./rag/retriever");
 const { AIDataStore } = require("./db/aiDataStore");
 const { PIIVault } = require("./agent/piiGuard");
@@ -83,6 +84,7 @@ function sendChatResponse(req, res, result) {
   writeSseEvent(res, "done", {
     ...(result.usage || {}),
     mode: result.mode,
+    agent_loop: Boolean(result.agent_loop),
     fallback_mode: result.fallback_mode,
     fallback_label: result.fallback_label,
     fallback_reason: result.fallback_reason,
@@ -97,7 +99,9 @@ function getClientIp(req) {
 }
 
 exports.health = (_req, res) => {
-  const auth = geminiClient.getAuthInfo();
+  const provider = config.getLlmProvider();
+  const auth = provider === "openai" ? openaiClient.getAuthInfo() : geminiClient.getAuthInfo();
+  const liveMode = provider === "openai" ? "openai_live" : "gemini_live";
   return res.json({
     ok: true,
     runtime: `node-${process.version}`,
@@ -105,9 +109,12 @@ exports.health = (_req, res) => {
     kb_files: retriever.fileCount,
     kb_chunks: retriever.chunks.length,
     embeddings_cached: Boolean(retriever.denseVectors),
-    llm_mode: auth.hasKey && !auth.forceFallback ? "gemini_live" : "fallback_no_key",
-    gemini_endpoint: auth.baseUrl,
-    gemini_auth_header: auth.authHeader,
+    llm_provider: provider,
+    llm_mode: auth.hasKey && !auth.forceFallback ? liveMode : "fallback_no_key",
+    llm_endpoint: provider === "openai" ? auth.responsesEndpoint : auth.baseUrl,
+    llm_auth_header: auth.authHeader,
+    gemini_endpoint: geminiClient.ENDPOINTS.baseUrl,
+    gemini_auth_header: geminiClient.ENDPOINTS.authHeader,
     llm_model: auth.llmModel,
     embedding_model: auth.embeddingModel,
     storage_mode: store.getStorageMode(),
@@ -155,10 +162,12 @@ exports.publicChat = async (req, res) => {
   }
   try {
     const ctx = resolveUserContext({ role: "guest", fullName: "Khách vãng lai" });
+    ctx.useLiveDb = true;
     const result = await orchestrator.run(ctx, message, {
       sessionId: req.body?.session_id || `pub_${clientIp}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
+      useLiveDb: true,
     });
     rateLimiter.recordTokens(clientIp, (result.usage?.tokens_in || 0) + (result.usage?.tokens_out || 0));
     return sendChatResponse(req, res, result);
@@ -179,11 +188,13 @@ exports.chat = async (req, res) => {
     teamId: user.team_id,
     fullName: user.full_name || user.role,
   });
+  ctx.useLiveDb = true;
   try {
     const result = await orchestrator.run(ctx, message, {
       sessionId: req.body?.session_id || `u_${ctx.user_id}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
+      useLiveDb: true,
     });
     return sendChatResponse(req, res, result);
   } catch (err) {
@@ -204,11 +215,13 @@ exports.demoChat = async (req, res) => {
     role: req.body?.role || "nv_sale",
     teamId: req.body?.team_id,
   });
+  ctx.useLiveDb = false;
   try {
     const result = await orchestrator.run(ctx, message, {
       sessionId: req.body?.session_id || `demo_${ctx.role}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
+      useLiveDb: false,
     });
     return sendChatResponse(req, res, result);
   } catch (err) {
@@ -232,6 +245,8 @@ async function handleConfirm(ctx, draftId, req, res) {
       ? 404
       : msg.startsWith("EXPIRED")
       ? 410
+      : msg.startsWith("CAPACITY_EXCEEDED") || msg.startsWith("DUPLICATE_BOOKING")
+      ? 409
       : msg.startsWith("RATE_LIMITED")
       ? 429
       : 400;
@@ -259,24 +274,28 @@ async function handleCancel(ctx, draftId, req, res) {
 exports.confirmDraft = (req, res) => {
   const user = req.user || {};
   const ctx = resolveUserContext({ userId: user.id, role: user.role, teamId: user.team_id });
+  ctx.useLiveDb = true;
   return handleConfirm(ctx, req.params.draftId, req, res);
 };
 
 exports.cancelDraft = (req, res) => {
   const user = req.user || {};
   const ctx = resolveUserContext({ userId: user.id, role: user.role, teamId: user.team_id });
+  ctx.useLiveDb = true;
   return handleCancel(ctx, req.params.draftId, req, res);
 };
 
 exports.demoConfirmDraft = (req, res) => {
   if (!config.isDemoModeEnabled()) return res.status(403).json({ success: false, message: "Chế độ Demo AI đang bị tắt." });
   const ctx = resolveUserContext({ userId: req.body?.user_id, role: req.body?.role || "nv_sale" });
+  ctx.useLiveDb = false;
   return handleConfirm(ctx, req.params.draftId, req, res);
 };
 
 exports.demoCancelDraft = (req, res) => {
   if (!config.isDemoModeEnabled()) return res.status(403).json({ success: false, message: "Chế độ Demo AI đang bị tắt." });
   const ctx = resolveUserContext({ userId: req.body?.user_id, role: req.body?.role || "nv_sale" });
+  ctx.useLiveDb = false;
   return handleCancel(ctx, req.params.draftId, req, res);
 };
 

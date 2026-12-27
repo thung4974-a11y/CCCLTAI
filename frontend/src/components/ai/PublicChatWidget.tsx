@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { MessageCircle, X, Send, BookOpen, Zap } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { MessageCircle, X, Send } from 'lucide-react';
 import { streamAiChat, type CitationItem, type CacheInfo, type MapData } from './aiApi';
 import { CitationModal } from './CitationModal';
 import { MapCard } from './MapCard';
+import { MarkdownMessage } from './MarkdownMessage';
+import { MessageDetailsDrawer } from './MessageDetailsDrawer';
 
 interface Msg {
   id: string;
@@ -29,6 +31,7 @@ export const PublicChatWidget: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [activeCit, setActiveCit] = useState<CitationItem | null>(null);
+  const sessionIdRef = useRef<string>(`pub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
 
   const ask = async (q: string) => {
     const clean = q.trim();
@@ -38,7 +41,7 @@ export const PublicChatWidget: React.FC = () => {
     const aid = `pa_${Date.now()}`;
     setMsgs((p) => [...p, { id: `pu_${Date.now()}`, role: 'user', text: clean }, { id: aid, role: 'assistant', text: '', citations: [] }]);
 
-    await streamAiChat('/ai/public/chat', { message: clean, use_cache: true }, {
+    await streamAiChat('/ai/public/chat', { session_id: sessionIdRef.current, message: clean, use_cache: true }, {
       onCacheInfo: (info) => setMsgs((p) => p.map((m) => (m.id === aid ? { ...m, cacheInfo: info } : m))),
       onCitation: (cit) => setMsgs((p) => p.map((m) => (m.id === aid ? { ...m, citations: [...(m.citations || []), cit] } : m))),
       onMapData: (mapData) => setMsgs((p) => p.map((m) => (m.id === aid ? { ...m, mapData } : m))),
@@ -102,38 +105,26 @@ export const PublicChatWidget: React.FC = () => {
             )}
             {msgs.map((m) => (
               <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[90%] rounded-lg px-2.5 py-1.5 whitespace-pre-wrap ${m.role === 'user' ? 'bg-[#166534] text-white' : 'bg-white border border-slate-200 text-slate-800'}`}>
-                  {m.text || '...'}
+                <div className={`max-w-[90%] rounded-lg px-2.5 py-1.5 ${m.role === 'user' ? 'bg-[#166534] text-white whitespace-pre-wrap' : 'bg-white border border-slate-200 text-slate-800'}`}>
+                  {m.role === 'user' ? (
+                    m.text
+                  ) : m.text ? (
+                    <MarkdownMessage content={m.text} />
+                  ) : (
+                    <span>...</span>
+                  )}
                   {m.role === 'assistant' && m.mapData && m.mapData.public_safe !== false && (
                     <MapCard mapData={m.mapData} />
                   )}
-                  {(m.cacheInfo?.hit || m.fallbackMode || m.totalMs !== undefined) && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                      {m.cacheInfo?.hit && (
-                        <span className="inline-flex items-center gap-0.5 text-amber-700 font-medium">
-                          <Zap className="w-2.5 h-2.5" /> Trả nhanh từ Semantic Cache
-                        </span>
-                      )}
-                      {m.fallbackMode && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-700">
-                          {m.fallbackLabel || 'Chế độ không dùng key (Fallback)'}
-                        </span>
-                      )}
-                      {m.totalMs !== undefined && <span>{m.totalMs} ms</span>}
-                    </div>
-                  )}
-                  {m.citations && m.citations.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {m.citations.map((c, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => setActiveCit(c)}
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px]"
-                        >
-                          <BookOpen className="w-2.5 h-2.5" /> {c.doc_id}
-                        </button>
-                      ))}
-                    </div>
+                  {m.role === 'assistant' && (
+                    <MessageDetailsDrawer
+                      citations={m.citations}
+                      cacheInfo={m.cacheInfo}
+                      totalMs={m.totalMs}
+                      fallbackMode={m.fallbackMode}
+                      fallbackLabel={m.fallbackLabel}
+                      onSelectCitation={setActiveCit}
+                    />
                   )}
                 </div>
               </div>

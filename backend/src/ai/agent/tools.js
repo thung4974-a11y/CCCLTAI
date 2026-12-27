@@ -12,13 +12,185 @@ const crypto = require("crypto");
 const https = require("https");
 const config = require("../config");
 const { getAllowedAccessLevels, getAllowedTools } = require("./rbac");
-const { maskCitizenIdForAI, normalizePhone, stripIndirectInjection, scrubOutputPii } = require("./piiGuard");
+const {
+  maskCitizenIdForAI,
+  normalizePhone,
+  stripIndirectInjection,
+  scrubOutputPii,
+  hashCitizenId,
+  isSameCitizenIdHash,
+} = require("./piiGuard");
 const { getVietnamToday, nextWeekendSaturday, addDaysIso, recomputeScheduleCountMemory } = require("../db/aiDataStore");
 const { stripAccents } = require("../rag/tokenizerVi");
 const { TelegramNotifier, ALLOWED_RECIPIENT_ALIASES, isAllowedRecipientAlias } = require("../notify/telegramNotifier");
 
 function formatVnd(val) {
   return `${Math.round(Number(val || 0)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}đ`;
+}
+
+function formatVietnamDate(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate))) return String(isoDate || "");
+  const [y, m, d] = String(isoDate).split("-");
+  return `${d}/${m}/${y}`;
+}
+
+const VN_WEEKDAYS = ["Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+
+function getVietnamWeekday(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate))) return "";
+  const [y, m, d] = String(isoDate).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return "";
+  return VN_WEEKDAYS[dt.getUTCDay()] || "";
+}
+
+function formatVietnamDateWithWeekday(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate))) return String(isoDate || "");
+  const wd = getVietnamWeekday(isoDate);
+  const dm = formatVietnamDate(isoDate);
+  return wd ? `${wd}, ${dm}` : dm;
+}
+
+function formatVietnamTime(isoStr) {
+  try {
+    const dt = isoStr ? new Date(isoStr) : new Date();
+    if (Number.isNaN(dt.getTime())) return String(isoStr || "");
+    const parts = new Intl.DateTimeFormat("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "2-digit",
+      minute: "2-digit",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour12: false,
+    }).formatToParts(dt);
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    return `${get("hour")}:${get("minute")} ${get("day")}/${get("month")}/${get("year")} (GMT+7)`;
+  } catch (_) {
+    return String(isoStr || "");
+  }
+}
+
+function buildWeatherAdvisory({ risk_level, temp_min_c, rain_probability_pct = 0, precipitation_mm = 0, wind_speed_max_kmh = 0, weather_code = 0 } = {}) {
+  const th = config.weatherRiskThresholds;
+  const tips = [];
+  const tMin = Number(temp_min_c);
+  const rainProb = Number(rain_probability_pct || 0);
+  const rainMm = Number(precipitation_mm || 0);
+  const windKmh = Number(wind_speed_max_kmh || 0);
+  const wmo = Number(weather_code || 0);
+  const isRainy =
+    rainProb >= 45 ||
+    rainMm >= 2 ||
+    th.warningWmoCodes.includes(wmo) ||
+    th.cautionWmoCodes.includes(wmo);
+
+  if (!Number.isNaN(tMin) && tMin <= th.warningTempMinC) {
+    tips.push("trời rét sâu — mang áo lông vũ/giữ nhiệt nhiều lớp, miếng dán giữ nhiệt, găng tay và mũ len");
+  } else if (!Number.isNaN(tMin) && tMin <= th.cautionTempMinC) {
+    tips.push("trời lạnh về sáng/đêm — mang áo khoác giữ ấm và lớp áo lót khô nhanh");
+  }
+  if (isRainy) {
+    tips.push("có khả năng mưa/ẩm — chuẩn bị áo mưa bộ, bọc balo chống nước, giày gai bám tốt và tất dự phòng");
+  }
+  if (windKmh >= th.cautionWindKmh) {
+    tips.push("gió khá mạnh — mang áo khoác chắn gió và cẩn trọng tại đoạn đỉnh/sống lưng thoáng");
+  }
+  if (!tips.length) {
+    tips.push("điều kiện khô ráo thuận lợi — chuẩn bị giày trekking bám tốt, đủ 1,5–2 lít nước/điện giải và kem chống nắng");
+  }
+
+  let out = tips.map((s, idx) => (idx === 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s)).join("; ") + ".";
+  if (risk_level === "Cảnh báo") {
+    out += " CẢNH BÁO VẬN HÀNH: Cân nhắc hoãn/đổi lịch hoặc chuẩn bị phương án trú ẩn an toàn theo đánh giá thực địa của HDV trưởng.";
+  }
+  return out;
+}
+
+/**
+ * Parse Vietnamese / English weather date intent into ISO YYYY-MM-DD and forecast_days.
+ * Returns { target_date, forecast_days, date_label, is_explicit }.
+ */
+function parseWeatherDateRequest(message, refToday = null) {
+  const today = refToday || getVietnamToday();
+  const s = stripAccents(String(message || "").toLowerCase());
+  const [ty, tm, td] = today.split("-").map(Number);
+  const todayDow = new Date(Date.UTC(ty, tm - 1, td)).getUTCDay(); // 0=Sun..6=Sat
+
+  // 1. Multi-day window: "3 ngay toi", "5 ngay tiep theo", "3 days"
+  const multiM = s.match(/\b(\d+)\s*(?:ngay|days?)\s*(?:toi|tiep\s*theo|nua|sap\s*toi|next)\b/);
+  if (multiM) {
+    const reqDays = Math.max(1, Number(multiM[1]) || 1);
+    const capped = Math.min(config.weatherMaxForecastDays || 7, reqDays);
+    return {
+      target_date: today,
+      forecast_days: capped,
+      requested_days: reqDays,
+      date_label: `${reqDays} ngày tới`,
+      is_explicit: true,
+    };
+  }
+
+  // 2. Explicit ISO YYYY-MM-DD
+  const isoM = s.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
+  if (isoM) {
+    const iso = `${isoM[1]}-${String(Number(isoM[2])).padStart(2, "0")}-${String(Number(isoM[3])).padStart(2, "0")}`;
+    return { target_date: iso, forecast_days: 1, date_label: iso, is_explicit: true };
+  }
+
+  // 3. Explicit DD/MM(/YYYY) or DD-MM(-YYYY)
+  const dmM = s.match(/\b(?:ngay\s+)?(0?[1-9]|[12]\d|3[01])[/-](0?[1-9]|1[0-2])(?:[/-](20\d{2}))?\b/);
+  if (dmM) {
+    const day = Number(dmM[1]);
+    const month = Number(dmM[2]);
+    let year = dmM[3] ? Number(dmM[3]) : ty;
+    let iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (!dmM[3] && iso < addDaysIso(today, -30)) {
+      year = ty + 1;
+      iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+    return { target_date: iso, forecast_days: 1, date_label: `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`, is_explicit: true };
+  }
+
+  // 4. Relative days
+  if (/\b(hom nay|bua nay|today)\b/.test(s)) {
+    return { target_date: today, forecast_days: 1, date_label: "hôm nay", is_explicit: true };
+  }
+  if (/\b(ngay mai|mai|tomorrow)\b/.test(s)) {
+    return { target_date: addDaysIso(today, 1), forecast_days: 1, date_label: "ngày mai", is_explicit: true };
+  }
+  if (/\b(ngay kia|ngay mot)\b/.test(s)) {
+    return { target_date: addDaysIso(today, 2), forecast_days: 1, date_label: "ngày kia", is_explicit: true };
+  }
+
+  // 5. Explicit weekday
+  const isNextWeek = /\b(tuan sau|next week)\b/.test(s);
+  if (/\b(chu nhat|cn|sunday)\b/.test(s)) {
+    let ahead = todayDow === 0 ? 0 : 7 - todayDow;
+    if (isNextWeek) ahead += 7;
+    return { target_date: addDaysIso(today, ahead), forecast_days: 1, date_label: isNextWeek ? "Chủ nhật tuần sau" : "Chủ nhật này", is_explicit: true };
+  }
+  if (/\b(thu 7|thu bay|t7|saturday)\b/.test(s)) {
+    const sat = nextWeekendSaturday(today);
+    const dt = isNextWeek ? addDaysIso(sat, 7) : sat;
+    return { target_date: dt, forecast_days: 1, date_label: isNextWeek ? "Thứ 7 tuần sau" : "Thứ 7 này", is_explicit: true };
+  }
+  const wdM = s.match(/\b(?:thu\s*([2-6])|t([2-6]))\b/);
+  if (wdM) {
+    const vnNum = Number(wdM[1] || wdM[2]); // 2=Mon(1)..6=Fri(5)
+    const targetDow = vnNum - 1;
+    let ahead = (targetDow - todayDow + 7) % 7;
+    if (isNextWeek) ahead += 7;
+    return { target_date: addDaysIso(today, ahead), forecast_days: 1, date_label: `Thứ ${vnNum}`, is_explicit: true };
+  }
+  if (/\b(cuoi tuan sau|next weekend)\b/.test(s)) {
+    return { target_date: addDaysIso(nextWeekendSaturday(today), 7), forecast_days: 1, date_label: "cuối tuần sau", is_explicit: true };
+  }
+  if (/\b(cuoi tuan|weekend)\b/.test(s)) {
+    return { target_date: nextWeekendSaturday(today), forecast_days: 1, date_label: "cuối tuần này", is_explicit: true };
+  }
+
+  return { target_date: null, forecast_days: 1, date_label: null, is_explicit: false };
 }
 
 const WEATHER_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)";
@@ -179,6 +351,15 @@ async function fetchOpenMeteoForecast(loc, targetDate, options = {}) {
       if ([tMin, tMax, rainMm, rainProb, windKmh, weatherCode].some((n) => Number.isNaN(n))) {
         return { ok: false, errorReason: "invalid_values", statusCode: 200 };
       }
+      const dailySeries = daily.time.map((dt, i) => ({
+        date: dt,
+        temp_min_c: Number(daily.temperature_2m_min[i]),
+        temp_max_c: Number(daily.temperature_2m_max[i]),
+        precipitation_mm: Number(daily.precipitation_sum[i] || 0),
+        rain_probability_pct: Number(daily.precipitation_probability_max[i] || 0),
+        wind_speed_max_kmh: Number(daily.wind_speed_10m_max[i] || 0),
+        weather_code: Number(daily.weather_code[i] || 0),
+      }));
       return {
         ok: true,
         date: daily.time[pickIdx],
@@ -191,6 +372,7 @@ async function fetchOpenMeteoForecast(loc, targetDate, options = {}) {
         rain_probability_pct: rainProb,
         wind_speed_max_kmh: windKmh,
         weather_code: weatherCode,
+        daily_series: dailySeries,
         attempts: attempt + 1,
       };
     }
@@ -207,12 +389,12 @@ const TOOL_DECLARATIONS = [
   {
     name: "search_knowledge_base",
     risk_level: "read",
-    description: "Truy xuất tài liệu nghiệp vụ (quy chế hoa hồng, SOP, chính sách cọc 50%/hoàn hủy/voucher, tuyến trekking, review, FAQ) có trích dẫn nguồn.",
+    description: "Truy xuất tài liệu nghiệp vụ (quy chế hoa hồng, SOP, chính sách cọc 50%/hoàn hủy/voucher, quy định an toàn & đồ dùng bắt buộc, tuyến trekking, review, FAQ) có trích dẫn nguồn.",
     parameters: {
       type: "OBJECT",
       properties: {
         query: { type: "STRING", description: "Câu hỏi hoặc từ khóa cần tra cứu." },
-        category: { type: "STRING", description: "Lọc nhóm tùy chọn: policy, commission, sop, route, review, faq, finance." },
+        category: { type: "STRING", description: "Lọc nhóm tùy chọn: policy, commission, sop, route, review, faq, finance. Bỏ trống nếu câu hỏi liên quan cả tuyến tour lẫn quy định chung (ví dụ đồ cần mang, an toàn, hoàn hủy)." },
         top_k: { type: "INTEGER", description: "Số đoạn tài liệu trả về (mặc định 5)." },
       },
       required: ["query"],
@@ -226,8 +408,8 @@ const TOOL_DECLARATIONS = [
       type: "OBJECT",
       properties: {
         location: { type: "STRING", description: "Tên tuyến điểm (vd: Hàm Lợn, Tà Xùa, Lảo Thẩn)." },
-        month: { type: "STRING", description: "Tháng lọc YYYY-MM." },
-        only_open: { type: "BOOLEAN", description: "Chỉ lấy đợt còn mở bán." },
+        month: { type: "STRING", description: "Tháng lọc YYYY-MM. CHỈ truyền khi người dùng nêu rõ tháng cụ thể; bỏ trống để lấy toàn bộ các đợt đang mở bán sắp tới." },
+        only_open: { type: "BOOLEAN", description: "Chỉ lấy đợt còn mở bán (mặc định true)." },
       },
     },
   },
@@ -263,7 +445,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "extract_booking_fields",
     risk_level: "read",
-    description: "Bóc tách 8 trường đăng ký khách từ tin nhắn Zalo ĐÃ CHE PII.",
+    description: "CHỈ dùng khi người dùng yêu cầu rõ ràng việc thêm khách, nhập thông tin khách, tạo đơn hoặc mở form đặt chỗ: bóc tách 8 trường đăng ký từ tin nhắn ĐÃ CHE PII.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -276,7 +458,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "create_draft_booking",
     risk_level: "confirm",
-    description: "Tạo bản nháp đơn đặt chỗ 8 trường chờ xác nhận HITL (chưa ghi vào MySQL).",
+    description: "CHỈ dùng khi người dùng yêu cầu rõ ràng việc đặt chỗ / thêm khách / mở form nhập khách: tạo bản nháp đơn 8 trường chờ xác nhận HITL (chưa ghi vào MySQL).",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -299,12 +481,13 @@ const TOOL_DECLARATIONS = [
   {
     name: "get_weather_forecast",
     risk_level: "read",
-    description: "Dự báo thời tiết theo tuyến núi trekking và ngày khởi hành.",
+    description: "Dự báo thời tiết theo tuyến núi trekking và ngày khởi hành (hỗ trợ 1 ngày hoặc nhiều ngày, tối đa 7 ngày).",
     parameters: {
       type: "OBJECT",
       properties: {
         location: { type: "STRING", description: "Tên tuyến núi trekking." },
         target_date: { type: "STRING", description: "Ngày YYYY-MM-DD." },
+        forecast_days: { type: "INTEGER", description: "Số ngày dự báo liên tiếp (1 đến 7, mặc định 1)." },
       },
       required: ["location"],
     },
@@ -415,13 +598,69 @@ class TourOSToolbox {
   }
 
   resolveLocation(text) {
+    const all = this.resolveAllLocations(text);
+    return all.length ? all[0] : null;
+  }
+
+  resolveAllLocations(text) {
     const s = stripAccents(String(text || "").toLowerCase());
+    const found = [];
+    const seenCoords = new Set();
     for (const loc of this.store.locationsData.locations) {
-      if (loc.aliases.some((a) => s.includes(stripAccents(a.toLowerCase()))) || s.includes(stripAccents(loc.canonical_name.toLowerCase()))) {
-        return loc;
+      let bestPos = -1;
+      const candidates = [loc.canonical_name, ...(loc.aliases || [])];
+      for (const a of candidates) {
+        const needle = stripAccents(String(a || "").toLowerCase());
+        if (!needle) continue;
+        const pos = s.indexOf(needle);
+        if (pos >= 0 && (bestPos < 0 || pos < bestPos)) {
+          bestPos = pos;
+        }
+      }
+      if (bestPos >= 0) {
+        const coordKey = `${Number(loc.lat).toFixed(3)},${Number(loc.lng).toFixed(3)}`;
+        if (seenCoords.has(coordKey)) continue;
+        seenCoords.add(coordKey);
+        found.push({ loc, pos: bestPos });
       }
     }
-    return null;
+    found.sort((a, b) => a.pos - b.pos);
+    return found.map((x) => x.loc);
+  }
+
+  resolveLocationById(locationId) {
+    if (!locationId) return null;
+    return this.store.locationsData.locations.find((l) => l.location_id === locationId) || null;
+  }
+
+  getSupportedLocationNames() {
+    const seen = new Set();
+    const out = [];
+    for (const loc of this.store.locationsData.locations) {
+      const coordKey = `${Number(loc.lat).toFixed(3)},${Number(loc.lng).toFixed(3)}`;
+      if (seen.has(coordKey)) continue;
+      seen.add(coordKey);
+      out.push(loc.canonical_name);
+    }
+    return out;
+  }
+
+  getKbRouteProfiles() {
+    return this.retriever && typeof this.retriever.getKbRouteProfiles === "function"
+      ? this.retriever.getKbRouteProfiles()
+      : [];
+  }
+
+  getKbRouteNonNameTerms() {
+    return this.retriever && typeof this.retriever.getKbRouteNonNameTerms === "function"
+      ? this.retriever.getKbRouteNonNameTerms()
+      : [];
+  }
+
+  matchKbRouteDocs(text) {
+    return this.retriever && typeof this.retriever.hasKbRouteMatch === "function"
+      ? this.retriever.hasKbRouteMatch(text)
+      : [];
   }
 
   resolvePickup(text) {
@@ -470,13 +709,54 @@ class TourOSToolbox {
       mode,
       queryEmbedding,
     });
+
+    let mergedResults = Array.isArray(out.results) ? out.results.slice() : [];
+    let hasSufficientContext = out.hasSufficientContext;
+    let includedGeneralSafetyPolicy = false;
+
+    // General safety/gear cross-policy enrichment:
+    // Whenever a user asks about mandatory equipment, preparation, or safety rules (even for a specific route
+    // or when category="route" was passed), ensure general safety & mandatory gear policy chunks are included.
+    const qFold = stripAccents(String(query || "").toLowerCase());
+    const asksGearOrSafety =
+      /\b(do dung|do dac|do can mang|can mang|mang gi|chuan bi|bat buoc|trang bi|hanh ly|gear|an toan|giay\s*(?:trekking|leo\s*nui|the\s*thao|chong\s*tron)|ao mua|bao hiem|quy dinh an toan)\b/.test(qFold);
+    const hasRouteOrTrekContext =
+      out.hasSufficientContext ||
+      Boolean(this.resolveLocation(query)) ||
+      this.matchKbRouteDocs(query).length > 0 ||
+      /\b(trekking|leo nui|di nui|tour|tuyen|cung|hdv|matxanh|touros)\b/.test(qFold);
+    const alreadyHasSafetyDoc = mergedResults.some((c) => c.doc_id === "POL-SAFETY-GEAR");
+
+    if (asksGearOrSafety && hasRouteOrTrekContext && !alreadyHasSafetyDoc && allowedAccessLevels.includes("public")) {
+      const policyOut = await this.retriever.search("đồ dùng bắt buộc chuẩn bị trang bị quy định an toàn trekking", {
+        allowedAccessLevels,
+        category: "policy",
+        topK: 3,
+        mode,
+      });
+      const safetyChunks = (policyOut.results || []).filter((c) => c.doc_id === "POL-SAFETY-GEAR").slice(0, 2);
+      if (safetyChunks.length > 0) {
+        const seenIds = new Set(mergedResults.map((c) => c.chunk_id));
+        const additions = safetyChunks.filter((c) => !seenIds.has(c.chunk_id));
+        if (additions.length > 0) {
+          // Reserve room within top_k so general mandatory gear policy is always visible to caller/LLM
+          const maxOut = Math.max(top_k, 5);
+          const keepCount = Math.max(1, maxOut - additions.length);
+          mergedResults = [...mergedResults.slice(0, keepCount), ...additions];
+          includedGeneralSafetyPolicy = true;
+          hasSufficientContext = true;
+        }
+      }
+    }
+
     return {
       allowed_access_levels: allowedAccessLevels,
-      has_sufficient_context: out.hasSufficientContext,
+      has_sufficient_context: hasSufficientContext,
       vector_source: out.vectorSource,
       fallback_mode: out.fallbackMode,
       mode,
-      results: out.results,
+      included_general_safety_policy: includedGeneralSafetyPolicy,
+      results: mergedResults,
     };
   }
 
@@ -485,15 +765,111 @@ class TourOSToolbox {
     this._checkPerm(ctx, "get_available_tours");
     const locObj = location ? this.resolveLocation(location) : null;
     const today = getVietnamToday();
-    let rows = this.store.mem.tourSchedules
-      .filter((s) => s.status !== "cancelled")
-      .map((s) => this._joinScheduleWithTour(s));
+    const validMonth = month && /^\d{4}-\d{2}$/.test(String(month).trim()) ? String(month).trim() : null;
+    const appliedFilters = {
+      location: location || null,
+      resolved_location: locObj ? locObj.canonical_name : null,
+      month: validMonth,
+      only_open: Boolean(only_open),
+    };
 
-    if (only_open) rows = rows.filter((r) => (r.status === "scheduled" || r.status === "ongoing") && r.start_date >= today);
-    if (locObj) rows = rows.filter((r) => r.location_id === locObj.location_id);
-    if (month && /^\d{4}-\d{2}$/.test(month)) rows = rows.filter((r) => r.start_date.startsWith(`${month}-`));
-    rows.sort((a, b) => a.start_date.localeCompare(b.start_date));
-    return { count: rows.length, schedules: rows };
+    const filterByLocationText = (rows) => {
+      if (!location || locObj) return rows;
+      const needle = stripAccents(String(location).toLowerCase());
+      return rows.filter((r) =>
+        stripAccents(`${r.tour_name || ""} ${r.label || ""} ${r.location || ""}`.toLowerCase()).includes(needle)
+      );
+    };
+
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const liveRows = await this.store.queryLiveSchedules({
+        locationId: locObj ? locObj.location_id : null,
+        month: validMonth,
+        onlyOpen: only_open,
+        today,
+      });
+      if (Array.isArray(liveRows)) {
+        const filtered = filterByLocationText(liveRows);
+        if (filtered.length > 0) {
+          return {
+            count: filtered.length,
+            applied_filters: appliedFilters,
+            filter_matched_empty: false,
+            schedules: filtered,
+            data_source: "mysql_live",
+          };
+        }
+        // Filter matched 0 rows -> check whether open schedules exist without the month/only_open restriction
+        // so the agent NEVER wrongly concludes "tuyến chưa có lịch mở bán".
+        let nearestOpen = [];
+        if (validMonth) {
+          const broader = await this.store.queryLiveSchedules({
+            locationId: locObj ? locObj.location_id : null,
+            month: null,
+            onlyOpen: true,
+            today,
+          });
+          if (Array.isArray(broader)) nearestOpen = filterByLocationText(broader);
+        }
+        const availableMonths = Array.from(
+          new Set(nearestOpen.map((r) => String(r.start_date || "").slice(0, 7)).filter(Boolean))
+        );
+        return {
+          count: 0,
+          applied_filters: appliedFilters,
+          filter_matched_empty: true,
+          schedules: [],
+          other_open_schedules_count: nearestOpen.length,
+          available_months: availableMonths,
+          nearest_open_schedules: nearestOpen.slice(0, 6),
+          note: nearestOpen.length > 0
+            ? `Không có đợt khởi hành trong tháng ${validMonth}, nhưng tuyến vẫn có ${nearestOpen.length} đợt đang mở bán ở tháng khác (${availableMonths.join(", ")}). Xem nearest_open_schedules và KHÔNG kết luận tuyến chưa có lịch mở bán.`
+            : "Không tìm thấy đợt phù hợp với bộ lọc hiện tại; không tự suy đoán giá hoặc kết luận tuyến không tồn tại nếu chỉ lọc theo thời gian/trạng thái.",
+          data_source: "mysql_live",
+        };
+      }
+    }
+
+    const getMemRows = (filterMonth, filterOnlyOpen) => {
+      let rows = this.store.mem.tourSchedules
+        .filter((s) => s.status !== "cancelled")
+        .map((s) => this._joinScheduleWithTour(s));
+      if (filterOnlyOpen) rows = rows.filter((r) => (r.status === "scheduled" || r.status === "ongoing") && r.start_date >= today);
+      if (locObj) rows = rows.filter((r) => r.location_id === locObj.location_id);
+      else rows = filterByLocationText(rows);
+      if (filterMonth) rows = rows.filter((r) => r.start_date.startsWith(`${filterMonth}-`));
+      rows.sort((a, b) => a.start_date.localeCompare(b.start_date));
+      return rows;
+    };
+
+    const rows = getMemRows(validMonth, only_open);
+    if (rows.length > 0) {
+      return {
+        count: rows.length,
+        applied_filters: appliedFilters,
+        filter_matched_empty: false,
+        schedules: rows,
+        data_source: "demo_memory",
+      };
+    }
+
+    const nearestOpen = validMonth ? getMemRows(null, true) : [];
+    const availableMonths = Array.from(
+      new Set(nearestOpen.map((r) => String(r.start_date || "").slice(0, 7)).filter(Boolean))
+    );
+    return {
+      count: 0,
+      applied_filters: appliedFilters,
+      filter_matched_empty: true,
+      schedules: [],
+      other_open_schedules_count: nearestOpen.length,
+      available_months: availableMonths,
+      nearest_open_schedules: nearestOpen.slice(0, 6),
+      note: nearestOpen.length > 0
+        ? `Không có đợt khởi hành trong tháng ${validMonth}, nhưng tuyến vẫn có ${nearestOpen.length} đợt đang mở bán ở tháng khác (${availableMonths.join(", ")}). Xem nearest_open_schedules và KHÔNG kết luận tuyến chưa có lịch mở bán.`
+        : "Không tìm thấy đợt phù hợp với bộ lọc hiện tại; không tự suy đoán giá hoặc kết luận tuyến không tồn tại nếu chỉ lọc theo thời gian/trạng thái.",
+      data_source: "demo_memory",
+    };
   }
 
   // ── P1 #3: check_car_slots ───────────────────────────────────────────────
@@ -505,22 +881,49 @@ class TourOSToolbox {
     const locObj = this.resolveLocation(String(tour_name_or_id || ""));
     const wantWeekend = Boolean(date_hint && /(cuoi tuan|t7|thu 7|cn|chu nhat)/.test(stripAccents(String(date_hint).toLowerCase())));
 
-    let rows = this.store.mem.tourSchedules
-      .filter((s) => (s.status === "scheduled" || s.status === "ongoing") && s.start_date >= today)
-      .map((s) => this._joinScheduleWithTour(s));
+    let rows = null;
+    let dataSource = "demo_memory";
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const isNumeric = /^\d+$/.test(String(tour_name_or_id || ""));
+      const liveRows = await this.store.queryLiveSchedules({
+        locationId: !isNumeric && locObj ? locObj.location_id : null,
+        onlyOpen: true,
+        today,
+      });
+      if (Array.isArray(liveRows)) {
+        rows = liveRows;
+        dataSource = "mysql_live";
+      }
+    }
+
+    if (!rows) {
+      rows = this.store.mem.tourSchedules
+        .filter((s) => (s.status === "scheduled" || s.status === "ongoing") && s.start_date >= today)
+        .map((s) => this._joinScheduleWithTour(s));
+    }
 
     if (/^\d+$/.test(String(tour_name_or_id || ""))) {
       const id = Number(tour_name_or_id);
       rows = rows.filter((r) => r.tour_id === id || r.schedule_id === id);
     } else if (locObj) {
       rows = rows.filter((r) => r.location_id === locObj.location_id);
+    } else if (tour_name_or_id && dataSource === "mysql_live") {
+      const needle = stripAccents(String(tour_name_or_id).toLowerCase());
+      rows = rows.filter((r) =>
+        stripAccents(`${r.tour_name || ""} ${r.label || ""}`.toLowerCase()).includes(needle)
+      );
     }
     rows.sort((a, b) => a.start_date.localeCompare(b.start_date));
+    let weekendMatched = true;
     if (wantWeekend) {
       const wk = rows.filter((r) => r.start_date === sat || r.start_date === sun);
-      if (wk.length) rows = wk;
+      if (wk.length) {
+        rows = wk;
+      } else {
+        weekendMatched = false;
+      }
     }
-    return { count: rows.length, weekend_date: sat, schedules: rows };
+    return { count: rows.length, weekend_date: sat, weekend_matched: weekendMatched, schedules: rows, data_source: dataSource };
   }
 
   // ── P1 #4: calculate_tour_quote ──────────────────────────────────────────
@@ -530,36 +933,86 @@ class TourOSToolbox {
     const isCombo = ["combo", "xe", "co xe", "combo (co xe dua don)"].includes(stripAccents(String(transport || "combo").toLowerCase()));
     const today = getVietnamToday();
 
-    let sched = null;
-    if (schedule_id) {
-      sched = this.store.mem.tourSchedules.find((s) => s.id === Number(schedule_id));
-    } else if (tour_name) {
-      const locObj = this.resolveLocation(tour_name);
-      if (locObj) {
-        const tour = this.store.mem.tours.find((t) => t.location_id === locObj.location_id);
-        if (tour) {
-          sched = this.store.mem.tourSchedules
-            .filter((s) => s.tour_id === tour.id && s.status === "scheduled" && s.start_date >= today)
-            .sort((a, b) => a.start_date.localeCompare(b.start_date))[0];
+    let joined = null;
+    let dataSource = "demo_memory";
+
+    if (this.store.shouldUseLiveDb(ctx)) {
+      let liveRows = null;
+      if (schedule_id) {
+        liveRows = await this.store.queryLiveSchedules({ scheduleId: Number(schedule_id) });
+      } else if (tour_name) {
+        const locObj = this.resolveLocation(tour_name);
+        liveRows = await this.store.queryLiveSchedules({
+          locationId: locObj ? locObj.location_id : null,
+          onlyOpen: true,
+          today,
+        });
+        if (Array.isArray(liveRows) && !locObj) {
+          const needle = stripAccents(String(tour_name).toLowerCase());
+          liveRows = liveRows.filter((r) =>
+            stripAccents(`${r.tour_name || ""} ${r.label || ""}`.toLowerCase()).includes(needle)
+          );
         }
       }
+      if (Array.isArray(liveRows)) {
+        dataSource = "mysql_live";
+        joined = liveRows[0] || null;
+      }
     }
-    if (!sched) return { error: "Không tìm thấy đợt tour phù hợp để báo giá." };
-    const joined = this._joinScheduleWithTour(sched);
+
+    if (!joined && dataSource !== "mysql_live") {
+      let sched = null;
+      if (schedule_id) {
+        sched = this.store.mem.tourSchedules.find((s) => s.id === Number(schedule_id));
+      } else if (tour_name) {
+        const locObj = this.resolveLocation(tour_name);
+        if (locObj) {
+          const tour = this.store.mem.tours.find((t) => t.location_id === locObj.location_id);
+          if (tour) {
+            sched = this.store.mem.tourSchedules
+              .filter((s) => s.tour_id === tour.id && s.status === "scheduled" && s.start_date >= today)
+              .sort((a, b) => a.start_date.localeCompare(b.start_date))[0];
+          }
+        }
+      }
+      if (sched) joined = this._joinScheduleWithTour(sched);
+    }
+
+    if (!joined) return { error: "Không tìm thấy đợt tour phù hợp để báo giá.", data_source: dataSource };
     const unitPrice = isCombo && joined.combo_price > 0 ? joined.combo_price : joined.base_price;
     const medalQty = has_medal ? nPax : 0;
     const subtotal = unitPrice * nPax + joined.medal_price * medalQty;
 
     let voucherDiscount = 0;
     let voucherNote = null;
+    let voucherBlockedForGuest = false;
+    let safeVoucherCode = voucher_code;
     if (voucher_code) {
-      const vc = this.store.mem.vouchers.find((v) => v.code.toUpperCase() === String(voucher_code).trim().toUpperCase());
-      if (!vc) voucherNote = `Mã voucher '${voucher_code}' không tồn tại.`;
-      else if (vc.status !== "active") voucherNote = `Mã voucher '${voucher_code}' đang ở trạng thái '${vc.status}', không áp dụng được.`;
-      else if (vc.expiry_date < today) voucherNote = `Mã voucher '${voucher_code}' đã hết hạn.`;
-      else {
-        voucherDiscount = Math.min(subtotal, Number(vc.value));
-        voucherNote = `Áp dụng thành công mã ${vc.code} (-${formatVnd(voucherDiscount)}).`;
+      // Security: unauthenticated guests (/public/chat) MUST NOT probe or verify vouchers
+      if (ctx && (ctx.role === "guest" || ctx.scope === "PUBLIC")) {
+        voucherBlockedForGuest = true;
+        safeVoucherCode = null;
+        voucherNote = "Khách chưa đăng nhập không thể kiểm tra hoặc áp mã voucher trên khung chat công khai. Vui lòng liên hệ nhân viên Sale hoặc đăng nhập để áp dụng ưu đãi.";
+      } else {
+        let vc = null;
+        let checkedLiveVoucher = false;
+        if (dataSource === "mysql_live" && this.store.shouldUseLiveDb(ctx)) {
+          const liveV = await this.store.queryLiveVoucherByCode(voucher_code);
+          if (liveV !== null) {
+            checkedLiveVoucher = true;
+            vc = liveV.voucher;
+          }
+        }
+        if (!checkedLiveVoucher) {
+          vc = this.store.mem.vouchers.find((v) => v.code.toUpperCase() === String(voucher_code).trim().toUpperCase());
+        }
+        if (!vc) voucherNote = `Mã voucher '${voucher_code}' không tồn tại.`;
+        else if (vc.status !== "active") voucherNote = `Mã voucher '${voucher_code}' đang ở trạng thái '${vc.status}', không áp dụng được.`;
+        else if (vc.expiry_date && vc.expiry_date < today) voucherNote = `Mã voucher '${voucher_code}' đã hết hạn.`;
+        else {
+          voucherDiscount = Math.min(subtotal, Number(vc.value));
+          voucherNote = `Áp dụng thành công mã ${vc.code} (-${formatVnd(voucherDiscount)}).`;
+        }
       }
     }
 
@@ -572,16 +1025,20 @@ class TourOSToolbox {
       pax: nPax,
       transport: isCombo ? "Combo (Có xe đưa đón)" : "Tự túc di chuyển",
       unit_price: unitPrice,
+      base_price: joined.base_price,
+      combo_price: joined.combo_price,
       has_medal: Boolean(has_medal),
       medal_quantity: medalQty,
       medal_price: joined.medal_price,
       subtotal,
-      voucher_code,
+      voucher_code: safeVoucherCode,
       voucher_discount: voucherDiscount,
       voucher_note: voucherNote,
+      voucher_blocked_for_guest: voucherBlockedForGuest,
       total_amount: totalAmount,
       deposit_50_percent: deposit50,
       remaining_after_deposit: totalAmount - deposit50,
+      data_source: dataSource,
     };
   }
 
@@ -592,16 +1049,29 @@ class TourOSToolbox {
     const msgFold = stripAccents(cleanMsg.toLowerCase());
 
     let fullName = null;
-    const namePatterns = [
-      /(?:[Hh]ọ\s*[Tt]ên|[Tt]en|[Tt]ên|[Cc]hốt\s+[Gg]iúp(?:\s+[Aa]nh|\s+[Cc]hị|\s+[Ee]m)?|[Đđ]ăng\s+[Kk]ý\s+[Cc]ho|[Kk]hách(?:\s+[Hh]àng)?)\s*[:\-]?\s*(\p{Lu}\p{Ll}+(?:\s+\p{Lu}\p{Ll}+){1,4})/u,
-      /(?:[Mm]ình\s+[Ll]à|[Ee]m\s+[Ll]à|[Aa]nh\s+[Ll]à|[Cc]hị\s+[Ll]à)\s+(\p{Lu}\p{Ll}+(?:\s+\p{Lu}\p{Ll}+){1,4})/u,
+    // Match booking cue prefix case-insensitively, then match capitalized full name case-sensitively
+    // (supporting trailing single-letter initials like "Nguyen Van A", "Trần Thị B").
+    const honorific = "(?:\\s+(?:anh|chi|chị|em|ban|bạn|chu|chú|co|cô|bac|bác|khach|khách|khach\\s+hang|khách\\s+hàng)){0,2}";
+    const prefixPatterns = [
+      new RegExp(`(?:họ\\s*tên|ho\\s*ten|tên|ten|chốt\\s+giúp|chot\\s+giup|chốt\\s+đơn(?:\\s+cho)?|chot\\s+don(?:\\s+cho)?|lên\\s+đơn(?:\\s+cho)?|len\\s+don(?:\\s+cho)?|tạo\\s+đơn(?:\\s+cho)?|tao\\s+don(?:\\s+cho)?|đăng\\s+ký\\s+cho|dang\\s+ky\\s+cho|thêm\\s+khách|them\\s+khach|khách(?:\\s+hàng)?|khach(?:\\s+hang)?)${honorific}\\s*[:\\-]?\\s+`, "giu"),
+      /(?:mình\s+là|minh\s+la|em\s+là|em\s+la|anh\s+là|anh\s+la|chị\s+là|chi\s+la)\s+/giu,
     ];
-    for (const pat of namePatterns) {
-      const m = cleanMsg.match(pat);
-      if (m) {
-        let cand = m[1].trim().replace(/\s+(đi|di|cccd|sdt|sđt|sinh|email|ngay|ngày)$/i, "").trim();
-        if (cand.split(/\s+/).length >= 2) { fullName = cand; break; }
+    const strictCapNameRe = /^(\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){1,4})/u;
+    for (const preRe of prefixPatterns) {
+      let pm;
+      while ((pm = preRe.exec(cleanMsg)) !== null) {
+        const tail = cleanMsg.slice(pm.index + pm[0].length);
+        const nm = tail.match(strictCapNameRe);
+        if (nm) {
+          let cand = nm[1].trim().replace(/\s+(đi|di|cccd|sdt|sđt|sinh|email|ngay|ngày|combo|tu|tự)$/i, "").trim();
+          const words = cand.split(/\s+/).filter(Boolean);
+          if (words.length >= 2 && !this.resolveLocation(cand)) {
+            fullName = cand;
+            break;
+          }
+        }
       }
+      if (fullName) break;
     }
 
     const cccdToken = (cleanMsg.match(/<CCCD_\d+>/) || [null])[0];
@@ -619,7 +1089,10 @@ class TourOSToolbox {
       hasMedal = false;
       medalEngraving = "KHÔNG LẤY";
     } else {
-      const mm = cleanMsg.match(/(?:khắc\s*(?:huy\s*chương|hc)?|huy\s*chương(?:\s*khắc)?|khac\s*(?:huy\s*chuong|hc)?|medal)\s*[:\-]?\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\s._-]{1,28}?)(?=[,\n;.]|\s+(?:đã|da|ck|chuyển|chuyen|email|sdt|sđt|cọc|coc|bill|đi|di|nhé|nhe|ghi\s*chú|$))/iu);
+      // Require explicit medal keyword with word boundary so "khac" NEVER matches inside "khach"
+      const mm = cleanMsg.match(
+        /(?:(?:^|[\s,.;:])khắc\s*(?:huy\s*chương|hc|tên)|(?:^|[\s,.;:])huy\s*chương(?:\s*khắc)?|(?:^|[\s,.;:])khac\s+(?:huy\s*chuong|hc|ten)|\bmedal)\s*[:\-]?\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\s._-]{1,28}?)(?=[,\n;.]|\s+(?:đã|da|ck|chuyển|chuyen|email|sdt|sđt|cọc|coc|bill|đi|di|nhé|nhe|ghi\s*chú|$))/iu
+      );
       if (mm) {
         medalEngraving = mm[1].trim().replace(/^["']|["']$/g, "").toUpperCase();
         hasMedal = true;
@@ -634,19 +1107,32 @@ class TourOSToolbox {
     }
 
     let seats = 1;
-    const sm = cleanMsg.match(/\b(\d+)\s*(?:người|nguoi|khách|khach|suất|suat|slot|chỗ|cho|ban|bạn)\b/i);
+    const sm = cleanMsg.match(/\b(\d+)\s*(?:người|nguoi|ng|khách|khach|suất|suat|slots?|chỗ|cho|pax|bạn|ban)\b/i);
     if (sm) seats = Math.max(1, Math.min(20, Number(sm[1])));
 
     const locObj = this.resolveLocation(tour_schedule_hint || cleanMsg);
     let matchedScheduleId = null;
     let matchedScheduleLabel = null;
     if (locObj) {
-      const tour = this.store.mem.tours.find((t) => t.location_id === locObj.location_id);
-      if (tour) {
-        const srow = this.store.mem.tourSchedules
-          .filter((s) => s.tour_id === tour.id && s.status === "scheduled" && s.start_date >= getVietnamToday())
-          .sort((a, b) => a.start_date.localeCompare(b.start_date))[0];
-        if (srow) { matchedScheduleId = srow.id; matchedScheduleLabel = srow.label; }
+      if (this.store.shouldUseLiveDb(ctx)) {
+        const liveScheds = await this.store.queryLiveSchedules({
+          locationId: locObj.location_id,
+          onlyOpen: true,
+          today: getVietnamToday(),
+        });
+        if (Array.isArray(liveScheds) && liveScheds[0]) {
+          matchedScheduleId = liveScheds[0].schedule_id;
+          matchedScheduleLabel = liveScheds[0].label;
+        }
+      }
+      if (!matchedScheduleId) {
+        const tour = this.store.mem.tours.find((t) => t.location_id === locObj.location_id);
+        if (tour) {
+          const srow = this.store.mem.tourSchedules
+            .filter((s) => s.tour_id === tour.id && s.status === "scheduled" && s.start_date >= getVietnamToday())
+            .sort((a, b) => a.start_date.localeCompare(b.start_date))[0];
+          if (srow) { matchedScheduleId = srow.id; matchedScheduleLabel = srow.label; }
+        }
       }
     }
 
@@ -708,6 +1194,10 @@ class TourOSToolbox {
     const schedId = display.tour_schedule_id || 1;
     const ttlMs = config.hitlDraftTtlMs;
     const expiresAtMs = Date.now() + ttlMs;
+    const warnings = [...(extracted_result.warnings || [])];
+    if (!display.tour_schedule_id) {
+      warnings.unshift("Chưa xác định tuyến/đợt tour từ câu yêu cầu (tạm gắn đợt mặc định — vui lòng kiểm tra và chọn đúng tuyến tour trước khi bấm Lưu).");
+    }
     const draft = {
       draft_id: draftId,
       action_type: "create_booking",
@@ -718,7 +1208,7 @@ class TourOSToolbox {
       vault_id,
       fields: display,
       missing_fields: extracted_result.missing_fields || [],
-      warnings: extracted_result.warnings || [],
+      warnings,
       status: "pending",
       requires_hitl: true,
       expires_at: expiresAtMs,
@@ -922,7 +1412,7 @@ class TourOSToolbox {
     const isNotif = existing.action_type === "send_notification";
     this._checkPerm(ctx, isNotif ? "send_team_notification" : "create_draft_booking");
 
-    return this.store.confirmDraftAtomic(draftId, async (draft) => {
+    return this.store.confirmDraftAtomic(draftId, async (draft, sharedConn = null) => {
       this._assertDraftActorAllowed(ctx, draft);
 
       if (draft.status === "cancelled") {
@@ -998,89 +1488,205 @@ class TourOSToolbox {
       if (rawCccd.includes("*") && vaultMap[draft.fields.citizen_id]) rawCccd = vaultMap[draft.fields.citizen_id];
 
       const schedId = Number(merged.tour_schedule_id || draft.tour_schedule_id || 1);
-      const sched = this.store.mem.tourSchedules.find((s) => s.id === schedId);
-      if (!sched) throw new Error(`NOT_FOUND: Đợt tour #${schedId} không tồn tại.`);
-
       const transport = merged.transport;
       const seats = merged.seats;
       const hasMedal = Boolean(merged.has_medal || (merged.medal_engraving && merged.medal_engraving !== "KHÔNG LẤY"));
       const medalQty = hasMedal ? seats : 0;
-      const unitPrice = transport === "Combo (Có xe đưa đón)" ? sched.combo_price : sched.base_price;
-      const totalAmount = unitPrice * seats + sched.medal_price * medalQty;
-      const depositAmount = Math.round(totalAmount * 0.5);
-      const cccdMasked = rawCccd ? maskCitizenIdForAI(rawCccd) : null;
       const bookingCode = `BK-AI-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
       const depositProof = merged.deposit_proof || null;
       const status = depositProof && String(depositProof).startsWith("/uploads/bills/") ? "deposited" : "unpaid";
 
-      const newCustId = this.store.mem.customers.length + 1;
-      this.store.mem.customers.push({
-        id: newCustId,
-        full_name: merged.full_name,
-        phone: normalizePhone(merged.phone || "0900000000"),
-        email: merged.email || null,
-        citizen_id_masked: cccdMasked,
-        dob: merged.dob || null,
-        creator_id: ctx.user_id || 6,
-      });
-      const newBookingId = this.store.mem.bookings.length + 1;
-      this.store.mem.bookings.push({
-        id: newBookingId,
-        booking_code: bookingCode,
-        tour_schedule_id: schedId,
-        customer_id: newCustId,
-        creator_id: ctx.user_id || 6,
-        pax: seats,
-        unit_price: unitPrice,
-        total_amount: totalAmount,
-        deposit_amount: depositAmount,
-        paid_amount: status === "deposited" ? depositAmount : 0,
-        status,
-        created_at: new Date().toISOString(),
-        special_request: JSON.stringify({
+      // Live MySQL commit path — executes inside the SAME single transaction (`sharedConn`) with FOR UPDATE lock
+      if (this.store.shouldUseLiveDb(ctx)) {
+        const liveInsert = await this.store.insertConfirmedBookingLive({
+          ctx,
+          merged: { ...merged, phone: normalizePhone(merged.phone || "0900000000") },
+          rawCccd,
+          schedId,
+          bookingCode,
           transport,
-          has_medal: hasMedal,
-          medal_quantity: medalQty,
-          medal_engraving: merged.medal_engraving || "",
-          note: "Tạo qua AI Copilot HITL",
-        }),
-      });
-      recomputeScheduleCountMemory(this.store.mem, schedId);
-      await this.store.writeAuditLog({
-        userId: ctx.user_id || 6,
-        action: "CREATE_BOOKING_AI_HITL",
-        targetEntity: "bookings",
-        targetId: newBookingId,
-        newValues: {
+          seats,
+          hasMedal,
+          medalQty,
+          depositProof,
+          status,
+          conn: sharedConn,
+        });
+        if (liveInsert) {
+          await this.store.writeAuditLog({
+            userId: ctx.user_id || null,
+            action: "CREATE_BOOKING_AI_HITL",
+            targetEntity: "bookings",
+            targetId: liveInsert.booking_id,
+            newValues: {
+              booking_code: bookingCode,
+              draft_id: draftId,
+              tour_schedule_id: schedId,
+              seats,
+              transport,
+              citizen_id_masked: liveInsert.cccd_masked,
+              total_amount: liveInsert.total_amount,
+              ignored_fields: ignoredFields,
+              data_source: "mysql_live",
+            },
+            ipAddress,
+          });
+          this.vault.delete(draft.vault_id);
+          return {
+            success: true,
+            draft_id: draftId,
+            booking_id: liveInsert.booking_id,
+            booking_code: bookingCode,
+            tour_schedule_id: schedId,
+            seats,
+            transport,
+            status,
+            total_amount: liveInsert.total_amount,
+            deposit_50_percent: liveInsert.deposit_amount,
+            citizen_id_masked: liveInsert.cccd_masked,
+            ignored_fields: ignoredFields,
+            audit_logged: true,
+            idempotent_replay: false,
+            data_source: "mysql_live",
+            single_transaction: liveInsert.single_transaction,
+          };
+        }
+      }
+
+      // RAM fallback path — serialized per tour_schedule_id to prevent last-seat race conditions
+      return this.store.withScheduleLock(schedId, async () => {
+        const sched = this.store.mem.tourSchedules.find((s) => s.id === schedId);
+        if (!sched) throw new Error(`NOT_FOUND: Đợt tour #${schedId} không tồn tại.`);
+        if (sched.status === "cancelled" || sched.status === "completed") {
+          throw new Error(`INVALID_STATE: Đợt tour #${schedId} đã ${sched.status === "cancelled" ? "bị hủy" : "hoàn thành"}, không thể nhận thêm khách.`);
+        }
+
+        recomputeScheduleCountMemory(this.store.mem, schedId);
+        const isCombo = transport === "Combo (Có xe đưa đón)";
+        const normPhone = normalizePhone(merged.phone || "0900000000");
+        const cccdMasked = rawCccd ? maskCitizenIdForAI(rawCccd) : null;
+        const newCccdHash = hashCitizenId(rawCccd);
+        const normName = stripAccents(String(merged.full_name || "").toLowerCase()).replace(/\s+/g, " ").trim();
+
+        // Duplicate customer check on same tour_schedule_id:
+        // Match ONLY when (normalized phone + normalized full_name) OR full CCCD hash matches.
+        // NEVER matches by last 4 digits, and ALLOWS two different people sharing 1 phone number.
+        for (const b of this.store.mem.bookings) {
+          if (Number(b.tour_schedule_id) !== Number(schedId)) continue;
+          if (b.status === "cancelled" || b.status === "forfeited") continue;
+          const existingCust = this.store.mem.customers.find((c) => c.id === b.customer_id);
+          if (!existingCust) continue;
+          const existingPhone = normalizePhone(existingCust.phone || "");
+          const existingName = stripAccents(String(existingCust.full_name || "").toLowerCase()).replace(/\s+/g, " ").trim();
+          const samePhoneAndName = Boolean(
+            normPhone &&
+            normPhone !== "0900000000" &&
+            existingPhone &&
+            existingPhone === normPhone &&
+            normName &&
+            existingName &&
+            existingName === normName
+          );
+          const sameFullCccdHash = Boolean(
+            newCccdHash &&
+            existingCust.citizen_id_hash &&
+            isSameCitizenIdHash(existingCust.citizen_id_hash, newCccdHash)
+          );
+          if (samePhoneAndName || sameFullCccdHash) {
+            throw new Error(`DUPLICATE_BOOKING: Khách hàng '${merged.full_name}' đã có đơn đặt chỗ đang hoạt động trên đợt tour #${schedId}.`);
+          }
+        }
+
+        // Capacity checks: max_pax AND car_slots
+        const maxPax = Number(sched.max_pax || 20);
+        const carSlots = Number(sched.car_slots || 16);
+        const currentTotalPax = Number(sched.booked_pax || 0);
+        const currentCarPax = Number(sched.booked_car_pax || 0);
+        if (currentTotalPax + seats > maxPax) {
+          throw new Error(
+            `CAPACITY_EXCEEDED: Đợt tour #${schedId} chỉ còn ${Math.max(0, maxPax - currentTotalPax)}/${maxPax} chỗ đoàn (yêu cầu ${seats} khách).`
+          );
+        }
+        if (isCombo && currentCarPax + seats > carSlots) {
+          throw new Error(
+            `CAPACITY_EXCEEDED: Đợt tour #${schedId} chỉ còn ${Math.max(0, carSlots - currentCarPax)}/${carSlots} chỗ xe ô tô (yêu cầu ${seats} ghế xe).`
+          );
+        }
+
+        const unitPrice = isCombo ? sched.combo_price : sched.base_price;
+        const totalAmount = unitPrice * seats + sched.medal_price * medalQty;
+        const depositAmount = Math.round(totalAmount * 0.5);
+
+        const newCustId = this.store.mem.customers.length + 1;
+        this.store.mem.customers.push({
+          id: newCustId,
+          full_name: merged.full_name,
+          phone: normPhone,
+          email: merged.email || null,
+          citizen_id_masked: cccdMasked,
+          citizen_id_hash: newCccdHash,
+          dob: merged.dob || null,
+          creator_id: ctx.user_id || 6,
+        });
+        const newBookingId = this.store.mem.bookings.length + 1;
+        this.store.mem.bookings.push({
+          id: newBookingId,
           booking_code: bookingCode,
+          tour_schedule_id: schedId,
+          customer_id: newCustId,
+          creator_id: ctx.user_id || 6,
+          pax: seats,
+          unit_price: unitPrice,
+          total_amount: totalAmount,
+          deposit_amount: depositAmount,
+          paid_amount: status === "deposited" ? depositAmount : 0,
+          status,
+          created_at: new Date().toISOString(),
+          special_request: JSON.stringify({
+            transport,
+            has_medal: hasMedal,
+            medal_quantity: medalQty,
+            medal_engraving: merged.medal_engraving || "",
+            note: "Tạo qua AI Copilot HITL",
+          }),
+        });
+        recomputeScheduleCountMemory(this.store.mem, schedId);
+        await this.store.writeAuditLog({
+          userId: ctx.user_id || 6,
+          action: "CREATE_BOOKING_AI_HITL",
+          targetEntity: "bookings",
+          targetId: newBookingId,
+          newValues: {
+            booking_code: bookingCode,
+            draft_id: draftId,
+            tour_schedule_id: schedId,
+            seats,
+            transport,
+            citizen_id_masked: cccdMasked,
+            total_amount: totalAmount,
+            ignored_fields: ignoredFields,
+          },
+          ipAddress,
+        });
+        this.vault.delete(draft.vault_id);
+
+        return {
+          success: true,
           draft_id: draftId,
+          booking_id: newBookingId,
+          booking_code: bookingCode,
           tour_schedule_id: schedId,
           seats,
           transport,
-          citizen_id_masked: cccdMasked,
+          status,
           total_amount: totalAmount,
+          deposit_50_percent: depositAmount,
+          citizen_id_masked: cccdMasked,
           ignored_fields: ignoredFields,
-        },
-        ipAddress,
+          audit_logged: true,
+          idempotent_replay: false,
+        };
       });
-      this.vault.delete(draft.vault_id);
-
-      return {
-        success: true,
-        draft_id: draftId,
-        booking_id: newBookingId,
-        booking_code: bookingCode,
-        tour_schedule_id: schedId,
-        seats,
-        transport,
-        status,
-        total_amount: totalAmount,
-        deposit_50_percent: depositAmount,
-        citizen_id_masked: cccdMasked,
-        ignored_fields: ignoredFields,
-        audit_logged: true,
-        idempotent_replay: false,
-      };
     });
   }
 
@@ -1116,38 +1722,70 @@ class TourOSToolbox {
     let uid = ctx.user_id || 6;
     if (ctx.scope === "OWN") uid = ctx.user_id || 6;
     else if (ctx.scope === "TEAM" && target_user_id) {
-      const inTeam = this.store.mem.teamMembers.some((m) => m.team_id === (ctx.team_id || 1) && m.user_id === Number(target_user_id));
-      uid = inTeam ? Number(target_user_id) : (ctx.user_id || 3);
+      if (this.store.shouldUseLiveDb(ctx)) {
+        uid = Number(target_user_id); // Verified inside queryLiveCommissionData
+      } else {
+        const inTeam = this.store.mem.teamMembers.some((m) => m.team_id === (ctx.team_id || 1) && m.user_id === Number(target_user_id));
+        uid = inTeam ? Number(target_user_id) : (ctx.user_id || 3);
+      }
     } else if (ctx.scope === "GLOBAL" && target_user_id) {
       uid = Number(target_user_id);
     }
 
-    const u = this.store.mem.users.find((x) => x.id === Number(uid));
-    if (!u) return { error: "Không tìm thấy thông tin nhân sự." };
-    const rankCode = u.rank_code || "s1";
-    const curRank = this.rankMap[rankCode] || this.store.commissionRanks[0];
-
-    const myBookings = this.store.mem.bookings.filter(
-      (b) => Number(b.creator_id) === Number(uid) && b.status !== "cancelled" && String(b.created_at || "").startsWith(`${ym}-`)
-    );
-    const personalRevenue = myBookings.reduce((s, b) => s + Number(b.paid_amount || 0), 0);
-
-    const subs = this.store.mem.users.filter((x) => Number(x.mentor_id) === Number(uid) && x.status === "active");
-    const subS1 = subs.filter((x) => x.rank_code === "s1").length;
-    const subS3 = subs.filter((x) => x.rank_code === "s3").length;
-    const subS45 = subs.filter((x) => x.rank_code === "s4" || x.rank_code === "s5").length;
-
+    let u = null;
+    let rankCode = "s1";
+    let personalRevenue = 0;
+    let bookingCount = 0;
     let teamRev = 0;
-    if (curRank.team_rate > 0) {
-      const ledTeam = this.store.mem.teams.find((t) => Number(t.leader_id) === Number(uid));
-      if (ledTeam) {
-        const memIds = new Set(this.store.mem.teamMembers.filter((m) => m.team_id === ledTeam.id && m.user_id !== uid).map((m) => m.user_id));
-        teamRev = this.store.mem.bookings
-          .filter((b) => memIds.has(Number(b.creator_id)) && b.status !== "cancelled" && String(b.created_at || "").startsWith(`${ym}-`))
-          .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+    let subS1 = 0;
+    let subS3 = 0;
+    let subS45 = 0;
+    let dataSource = "demo_memory";
+
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const liveComm = await this.store.queryLiveCommissionData(uid, ym, ctx);
+      if (liveComm && liveComm.user) {
+        u = liveComm.user;
+        uid = Number(u.id);
+        rankCode = liveComm.rankCode;
+        personalRevenue = liveComm.personalRevenue;
+        bookingCount = liveComm.bookingCount;
+        teamRev = liveComm.teamRev;
+        subS1 = liveComm.subCounts.s1;
+        subS3 = liveComm.subCounts.s3;
+        subS45 = liveComm.subCounts.s45;
+        dataSource = "mysql_live";
       }
     }
 
+    if (!u) {
+      u = this.store.mem.users.find((x) => x.id === Number(uid));
+      if (!u) return { error: "Không tìm thấy thông tin nhân sự." };
+      rankCode = u.rank_code || "s1";
+      const myBookings = this.store.mem.bookings.filter(
+        (b) => Number(b.creator_id) === Number(uid) && b.status !== "cancelled" && String(b.created_at || "").startsWith(`${ym}-`)
+      );
+      personalRevenue = myBookings.reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+      bookingCount = myBookings.length;
+
+      const subs = this.store.mem.users.filter((x) => Number(x.mentor_id) === Number(uid) && x.status === "active");
+      subS1 = subs.filter((x) => x.rank_code === "s1").length;
+      subS3 = subs.filter((x) => x.rank_code === "s3").length;
+      subS45 = subs.filter((x) => x.rank_code === "s4" || x.rank_code === "s5").length;
+
+      const curRankTmp = this.rankMap[rankCode] || this.store.commissionRanks[0];
+      if (curRankTmp.team_rate > 0) {
+        const ledTeam = this.store.mem.teams.find((t) => Number(t.leader_id) === Number(uid));
+        if (ledTeam) {
+          const memIds = new Set(this.store.mem.teamMembers.filter((m) => m.team_id === ledTeam.id && m.user_id !== uid).map((m) => m.user_id));
+          teamRev = this.store.mem.bookings
+            .filter((b) => memIds.has(Number(b.creator_id)) && b.status !== "cancelled" && String(b.created_at || "").startsWith(`${ym}-`))
+            .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+        }
+      }
+    }
+
+    const curRank = this.rankMap[rankCode] || this.store.commissionRanks[0];
     const personalComm = Math.round(personalRevenue * curRank.personal_rate);
     const teamComm = Math.round(teamRev * curRank.team_rate);
     const order = this.store.commissionRanks.map((r) => r.code);
@@ -1173,7 +1811,7 @@ class TourOSToolbox {
       current_rank: curRank.position,
       personal_rate_percent: `${(curRank.personal_rate * 100).toFixed(1).replace(/\.0$/, "")}%`,
       team_rate_percent: `${(curRank.team_rate * 100).toFixed(1).replace(/\.0$/, "")}%`,
-      booking_count: myBookings.length,
+      booking_count: bookingCount,
       personal_revenue: personalRevenue,
       team_revenue_eligible: teamRev,
       personal_commission: personalComm,
@@ -1184,6 +1822,7 @@ class TourOSToolbox {
       target_monthly_revenue_vnd: nextRank ? nextRank.target_monthly_revenue_vnd : 0,
       revenue_gap: revenueGap,
       subordinate_gap: subordinateGap,
+      data_source: dataSource,
     };
   }
 
@@ -1191,12 +1830,25 @@ class TourOSToolbox {
     this._weatherCache.clear();
   }
 
-  // ── P1 #8: get_weather_forecast (A1: Open-Meteo live, NO fabricated fallback) ──
-  async get_weather_forecast(ctx, { location, target_date = null }) {
+  // ── P1 #8: get_weather_forecast (A1: Open-Meteo live, NO fabricated fallback, NO silent Hàm Lợn fallback) ──
+  async get_weather_forecast(ctx, { location, target_date = null, forecast_days = 1 }) {
     this._checkPerm(ctx, "get_weather_forecast");
-    const loc = this.resolveLocation(location) || this.store.locationsData.locations[0];
+    const loc = location ? this.resolveLocation(location) : null;
+    if (!loc) {
+      const supported = this.getSupportedLocationNames();
+      return {
+        available: false,
+        status: "unsupported_location",
+        requested_location: location || null,
+        supported_locations: supported,
+        message: location
+          ? `Hiện TourOS chưa hỗ trợ dự báo thời tiết cho "${location}". Hệ thống chỉ hỗ trợ dự báo thời tiết cho 5 tuyến trekking: ${supported.join(", ")}.`
+          : `Bạn muốn xem thời tiết tuyến trekking nào? Hiện TourOS hỗ trợ 5 tuyến: ${supported.join(", ")}.`,
+      };
+    }
     const dtStr = target_date || nextWeekendSaturday(getVietnamToday());
-    const ckey = `${Number(loc.lat).toFixed(4)},${Number(loc.lng).toFixed(4)}:${dtStr}`;
+    const daysCount = Math.min(config.weatherMaxForecastDays || 7, Math.max(1, Number(forecast_days || 1)));
+    const ckey = `${Number(loc.lat).toFixed(4)},${Number(loc.lng).toFixed(4)}:${dtStr}:d${daysCount}`;
     const now = Date.now();
     const cached = this._weatherCache.get(ckey);
     if (cached && cached.exp > now) {
@@ -1236,14 +1888,30 @@ class TourOSToolbox {
     });
     const weatherSummary = WMO_WEATHER_LABELS[live.weather_code] || `Mã WMO ${live.weather_code}`;
 
-    let advisory = "Thời tiết thuận lợi cho trekking.";
-    if (risk.risk_level === "Cảnh báo") {
-      advisory = "CẢNH BÁO VẬN HÀNH: Cân nhắc hoãn/đổi lịch hoặc chuẩn bị phương án trú ẩn an toàn theo đánh giá thực địa của HDV trưởng.";
-    } else if (risk.risk_level === "Cần lưu ý") {
-      advisory = "Nên mang áo mưa bộ, bọc balo, gậy trekking, giày bám tốt và trang phục giữ ấm phù hợp.";
+    let multiDay = null;
+    if (daysCount > 1 && Array.isArray(live.daily_series) && live.daily_series.length > 0) {
+      const startIdx = Math.max(0, live.daily_series.findIndex((d) => d.date >= dtStr));
+      multiDay = live.daily_series.slice(startIdx, startIdx + daysCount).map((d) => {
+        const dr = classifyWeatherRisk(d);
+        return {
+          ...d,
+          weather_summary: WMO_WEATHER_LABELS[d.weather_code] || `Mã WMO ${d.weather_code}`,
+          risk_level: dr.risk_level,
+          risk_reasons: dr.risk_reasons,
+        };
+      });
     }
-    if (!live.date_matched_exact) {
-      advisory += ` (Lưu ý: Ngày ${dtStr} nằm ngoài cửa sổ dự báo 7 ngày; hiển thị ngày gần nhất ${live.date}.)`;
+
+    let advisory = buildWeatherAdvisory({
+      risk_level: risk.risk_level,
+      temp_min_c: live.temp_min_c,
+      rain_probability_pct: live.rain_probability_pct,
+      precipitation_mm: live.precipitation_mm,
+      wind_speed_max_kmh: live.wind_speed_max_kmh,
+      weather_code: live.weather_code,
+    });
+    if (!live.date_matched_exact && daysCount === 1) {
+      advisory += ` (Lưu ý: Ngày ${formatVietnamDate(dtStr)} nằm ngoài cửa sổ dự báo 7 ngày; hiển thị ngày gần nhất ${formatVietnamDate(live.date)}.)`;
     }
 
     const result = {
@@ -1258,6 +1926,7 @@ class TourOSToolbox {
       requested_date: live.requested_date,
       date_matched_exact: live.date_matched_exact,
       forecast_days_checked: live.forecast_days_checked,
+      multi_day: multiDay,
       temp_min_c: live.temp_min_c,
       temp_max_c: live.temp_max_c,
       precipitation_mm: live.precipitation_mm,
@@ -1284,7 +1953,19 @@ class TourOSToolbox {
   // ── P1 #9: plan_route (A6: Haversine straight-line + map_data + Google Maps link) ─
   async plan_route(ctx, { destination, origin = "Big C Thăng Long" }) {
     this._checkPerm(ctx, "plan_route");
-    const dest = this.resolveLocation(destination) || this.store.locationsData.locations[0];
+    const dest = destination ? this.resolveLocation(destination) : null;
+    if (!dest) {
+      const supported = this.getSupportedLocationNames();
+      return {
+        available: false,
+        status: "unsupported_location",
+        requested_location: destination || null,
+        supported_locations: supported,
+        message: destination
+          ? `Hiện TourOS chưa có tuyến trekking "${destination}". Hệ thống chỉ hỗ trợ tra lộ trình tới 5 tuyến: ${supported.join(", ")}.`
+          : `Bạn muốn xem lộ trình đi tới tuyến trekking nào? Hiện TourOS có 5 tuyến: ${supported.join(", ")}.`,
+      };
+    }
     const orig = this.resolvePickup(origin);
 
     const R = 6371;
@@ -1352,6 +2033,10 @@ class TourOSToolbox {
   // ── P2 #10: get_tour_manifest_masked ─────────────────────────────────────
   async get_tour_manifest_masked(ctx, { schedule_id = 1 }) {
     this._checkPerm(ctx, "get_tour_manifest_masked");
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const liveMf = await this.store.queryLiveTourManifestMasked(schedule_id, ctx);
+      if (liveMf) return liveMf;
+    }
     const sched = this.store.mem.tourSchedules.find((s) => s.id === Number(schedule_id));
     if (!sched) return { error: `Không tìm thấy đợt tour #${schedule_id}.` };
     if (ctx.role === "nv_hdv") {
@@ -1380,12 +2065,16 @@ class TourOSToolbox {
           status: b.status,
         };
       });
-    return { schedule_id: Number(schedule_id), tour_name: tour.name || sched.label, label: sched.label, count: passengers.length, passengers };
+    return { schedule_id: Number(schedule_id), tour_name: tour.name || sched.label, label: sched.label, count: passengers.length, passengers, data_source: "demo_memory" };
   }
 
   // ── P2 #11: suggest_hdv_assignment ───────────────────────────────────────
   async suggest_hdv_assignment(ctx, { schedule_id = 8 }) {
     this._checkPerm(ctx, "suggest_hdv_assignment");
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const liveSug = await this.store.queryLiveAvailableGuides(schedule_id);
+      if (liveSug) return liveSug;
+    }
     const sched = this.store.mem.tourSchedules.find((s) => s.id === Number(schedule_id));
     if (!sched) return { error: `Không tìm thấy đợt tour #${schedule_id}.` };
     const guides = this.store.mem.users.filter((u) => u.role === "nv_hdv" && u.status === "active");
@@ -1394,13 +2083,17 @@ class TourOSToolbox {
         (s) => s.id !== sched.id && s.status !== "cancelled" && Number(s.guide_id) === Number(g.id) && s.start_date <= sched.end_date && s.end_date >= sched.start_date
       ))
       .map((g) => ({ user_id: g.id, full_name: g.full_name, level: g.level, available: true }));
-    return { schedule_id: sched.id, label: sched.label, date_range: `${sched.start_date} → ${sched.end_date}`, available_guides: available };
+    return { schedule_id: sched.id, label: sched.label, date_range: `${sched.start_date} → ${sched.end_date}`, available_guides: available, data_source: "demo_memory" };
   }
 
   // ── P2 #12: get_finance_summary ──────────────────────────────────────────
   async get_finance_summary(ctx, { month = null } = {}) {
     this._checkPerm(ctx, "get_finance_summary");
     const ym = month && /^\d{4}-\d{2}$/.test(month) ? month : getVietnamToday().slice(0, 7);
+    if (this.store.shouldUseLiveDb(ctx)) {
+      const liveFin = await this.store.queryLiveFinanceSummary(ctx, ym);
+      if (liveFin) return liveFin;
+    }
     let collected = 0;
     let receivables = 0;
     let pendingCount = 0;
@@ -1431,6 +2124,7 @@ class TourOSToolbox {
       receivables,
       pending_costs_count: pendingCount,
       pending_costs_amount: pendingAmount,
+      data_source: "demo_memory",
     };
   }
 }
@@ -1443,6 +2137,12 @@ module.exports = {
   stripToolMetadataForGemini,
   getToolDeclarationsForContext,
   formatVnd,
+  formatVietnamDate,
+  getVietnamWeekday,
+  formatVietnamDateWithWeekday,
+  formatVietnamTime,
+  buildWeatherAdvisory,
+  parseWeatherDateRequest,
   classifyWeatherRisk,
   fetchOpenMeteoForecast,
   WEATHER_ATTRIBUTION,

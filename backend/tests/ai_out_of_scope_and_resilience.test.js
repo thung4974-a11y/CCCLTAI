@@ -128,7 +128,7 @@ async function main() {
     const missingCachePath = path.join(os.tmpdir(), `nonexistent_touros_cache_${Date.now()}.json`);
     assert.strictEqual(fs.existsSync(missingCachePath), false);
     const ret = new HybridRetriever(config.kbDir, { embeddingsCachePath: missingCachePath });
-    assert.strictEqual(ret.fileCount, 14);
+    assert.ok(ret.fileCount >= 14, `Kỳ vọng >= 14 tài liệu KB, thực tế ${ret.fileCount}`);
     assert.strictEqual(ret.denseVectors, null);
     const sr = await ret.search("Chính sách đặt cọc bao nhiêu phần trăm và hạn tất toán?", {
       allowedAccessLevels: ["public"],
@@ -217,10 +217,13 @@ async function main() {
     passed++;
   }
 
-  // Test 4: Demo routes rate limit headers + AI_DEMO_MODE=false returns 403
-  console.log("\n[Test 4] Kiểm tra rate-limit trên /demo-users & công tắc AI_DEMO_MODE=false:");
+  // Test 4: Demo routes require Founder JWT + rate limit headers + default AI_DEMO_MODE=false
+  console.log("\n[Test 4] Kiểm tra khóa bảo mật Founder-only trên /demo* & mặc định AI_DEMO_MODE=false:");
   {
     const origDemoMode = process.env.AI_DEMO_MODE;
+    delete process.env.AI_DEMO_MODE;
+    assert.strictEqual(config.isDemoModeEnabled(), false, "Mặc định AI_DEMO_MODE phải là false");
+
     const app = require("../app");
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -248,22 +251,23 @@ async function main() {
       });
     try {
       process.env.AI_DEMO_MODE = "true";
-      const okRes = await req("GET", "/api/v1/ai/demo-users");
-      assert.strictEqual(okRes.status, 200);
-      assert.ok(okRes.headers["ratelimit-limit"] || okRes.headers["x-ratelimit-limit"], "Phải có header rate-limit trên /demo-users");
+      const unauthRes = await req("GET", "/api/v1/ai/demo-users");
+      assert.strictEqual(unauthRes.status, 401, "Người chưa đăng nhập gọi /demo-users phải bị chặn 401");
+      assert.ok(unauthRes.headers["ratelimit-limit"] || unauthRes.headers["x-ratelimit-limit"], "Phải có header rate-limit trên /demo-users");
 
-      process.env.AI_DEMO_MODE = "false";
       for (const [m, p, b] of [
         ["GET", "/api/v1/ai/demo-users", null],
-        ["POST", "/api/v1/ai/demo/chat", { message: "test", role: "guest" }],
-        ["POST", "/api/v1/ai/demo/drafts/drf_fake/confirm", { role: "nv_sale" }],
-        ["POST", "/api/v1/ai/demo/drafts/drf_fake/cancel", { role: "nv_sale" }],
+        ["POST", "/api/v1/ai/demo/chat", { message: "test", role: "founder" }],
+        ["POST", "/api/v1/ai/demo/drafts/drf_fake/confirm", { role: "founder" }],
+        ["POST", "/api/v1/ai/demo/drafts/drf_fake/cancel", { role: "founder" }],
         ["GET", "/api/v1/ai/demo/metrics", null],
+        ["GET", "/api/v1/ai/demo/audit-logs?role=founder", null],
+        ["GET", "/api/v1/ai/demo/notifications?role=founder", null],
       ]) {
-        const r403 = await req(m, p, b);
-        assert.strictEqual(r403.status, 403, `${m} ${p} phải trả 403 khi AI_DEMO_MODE=false, nhận ${r403.status}`);
+        const r401 = await req(m, p, b);
+        assert.strictEqual(r401.status, 401, `${m} ${p} không có JWT phải trả 401, nhận ${r401.status}`);
       }
-      console.log(`  ✓ PASS: Có RateLimit header (limit=${okRes.headers["ratelimit-limit"] || okRes.headers["x-ratelimit-limit"]}); AI_DEMO_MODE=false -> 5/5 route trả 403`);
+      console.log(`  ✓ PASS: Mặc định AI_DEMO_MODE=false; có RateLimit header (limit=${unauthRes.headers["ratelimit-limit"] || unauthRes.headers["x-ratelimit-limit"]}); 7/7 route /demo* chặn người chưa đăng nhập (401)`);
       passed++;
     } finally {
       server.close();

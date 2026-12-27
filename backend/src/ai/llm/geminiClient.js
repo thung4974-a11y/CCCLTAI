@@ -16,6 +16,7 @@
 const https = require("https");
 const { URL } = require("url");
 const config = require("../config");
+const { redactPii, redactTextForLlm, assessLocalPrivacyRouting } = require("../agent/piiGuard");
 
 const ENDPOINTS = {
   baseUrl: config.geminiBaseUrl,
@@ -117,7 +118,7 @@ async function generateContent({ contents, systemInstruction, tools, model, time
   return postJsonHttps(ENDPOINTS.generateContent(targetModel), payload, apiKey, timeoutMs);
 }
 
-async function embedContent(text, model, timeoutMs) {
+async function embedContent(text, model, timeoutMs, options = {}) {
   if (config.isForceFallback()) {
     return { ok: false, fallbackReason: "mock_mode", statusCode: 0 };
   }
@@ -125,12 +126,30 @@ async function embedContent(text, model, timeoutMs) {
   if (!apiKey) {
     return { ok: false, fallbackReason: "missing_api_key", statusCode: 0 };
   }
+  const raw = String(text || "");
+  const pii = redactPii(raw, null, "gemini_embed_guard");
+  if (!options.allowStaticKb) {
+    const gate = assessLocalPrivacyRouting({
+      rawMessage: raw,
+      sanitizedMsg: pii.sanitizedText,
+      hasPii: pii.hasPii,
+      intentBucket: pii.hasPii ? "write_hitl" : "",
+      nonNameTerms: options.nonNameTerms || [],
+    });
+    if (gate.forceLocal) {
+      return { ok: false, fallbackReason: "local_privacy_blocked", statusCode: 0, reason: gate.reason };
+    }
+  }
+  const safeInput = options.allowStaticKb
+    ? pii.sanitizedText
+    : redactTextForLlm(pii.sanitizedText, null, options.nonNameTerms || []);
+
   const targetModel = model || config.embeddingModel;
   const res = await postJsonHttps(
     ENDPOINTS.embedContent(targetModel),
     {
       model: `models/${targetModel}`,
-      content: { parts: [{ text: String(text || "") }] },
+      content: { parts: [{ text: safeInput }] },
     },
     apiKey,
     timeoutMs || 10000
@@ -143,7 +162,7 @@ async function embedContent(text, model, timeoutMs) {
   return { ok: true, model: targetModel, embedding: values };
 }
 
-async function batchEmbedContents(texts, model, timeoutMs) {
+async function batchEmbedContents(texts, model, timeoutMs, options = {}) {
   if (config.isForceFallback()) {
     return { ok: false, fallbackReason: "mock_mode", statusCode: 0 };
   }
@@ -152,10 +171,32 @@ async function batchEmbedContents(texts, model, timeoutMs) {
     return { ok: false, fallbackReason: "missing_api_key", statusCode: 0 };
   }
   const targetModel = model || config.embeddingModel;
-  const requests = texts.map((t) => ({
-    model: `models/${targetModel}`,
-    content: { parts: [{ text: String(t || "") }] },
-  }));
+  const requests = [];
+  for (const t of texts || []) {
+    const raw = String(t || "");
+    const pii = redactPii(raw, null, "gemini_batch_embed_guard");
+    if (!options.allowStaticKb) {
+      const gate = assessLocalPrivacyRouting({
+        rawMessage: raw,
+        sanitizedMsg: pii.sanitizedText,
+        hasPii: pii.hasPii,
+        intentBucket: pii.hasPii ? "write_hitl" : "",
+        nonNameTerms: options.nonNameTerms || [],
+      });
+      if (gate.forceLocal) {
+        return { ok: false, fallbackReason: "local_privacy_blocked", statusCode: 0, reason: gate.reason };
+      }
+      requests.push({
+        model: `models/${targetModel}`,
+        content: { parts: [{ text: redactTextForLlm(pii.sanitizedText, null, options.nonNameTerms || []) }] },
+      });
+    } else {
+      requests.push({
+        model: `models/${targetModel}`,
+        content: { parts: [{ text: pii.sanitizedText }] },
+      });
+    }
+  }
   const res = await postJsonHttps(
     ENDPOINTS.batchEmbedContents(targetModel),
     { requests },

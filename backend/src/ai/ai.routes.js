@@ -28,14 +28,15 @@ router.get("/health", aiController.health);
 // Public read-only widget (no JWT; forced guest/PUBLIC scope; NO write/customer tools)
 router.post("/public/chat", aiController.publicChat);
 
-// Interactive AI Demo Console endpoints (isolated anonymized dataset; rate-limited; disable via AI_DEMO_MODE=false)
-router.get("/demo-users", demoAiLimiter, aiController.demoUsers);
-router.post("/demo/chat", demoAiLimiter, aiController.demoChat);
-router.post("/demo/drafts/:draftId/confirm", demoAiLimiter, aiController.demoConfirmDraft);
-router.post("/demo/drafts/:draftId/cancel", demoAiLimiter, aiController.demoCancelDraft);
-router.get("/demo/metrics", demoAiLimiter, aiController.demoMetrics);
-router.get("/demo/audit-logs", demoAiLimiter, aiController.demoAuditLogs);
-router.get("/demo/notifications", demoAiLimiter, aiController.demoNotifications);
+// Interactive AI Demo Console endpoints (Founder-only JWT + rate-limited + opt-in AI_DEMO_MODE=true)
+const requireFounderDemo = [demoAiLimiter, authenticateToken, requireRole(ROLES.FOUNDER)];
+router.get("/demo-users", ...requireFounderDemo, aiController.demoUsers);
+router.post("/demo/chat", ...requireFounderDemo, aiController.demoChat);
+router.post("/demo/drafts/:draftId/confirm", ...requireFounderDemo, aiController.demoConfirmDraft);
+router.post("/demo/drafts/:draftId/cancel", ...requireFounderDemo, aiController.demoCancelDraft);
+router.get("/demo/metrics", ...requireFounderDemo, aiController.demoMetrics);
+router.get("/demo/audit-logs", ...requireFounderDemo, aiController.demoAuditLogs);
+router.get("/demo/notifications", ...requireFounderDemo, aiController.demoNotifications);
 
 // Authenticated Copilot endpoint
 router.post("/chat", authenticateToken, aiController.chat);
