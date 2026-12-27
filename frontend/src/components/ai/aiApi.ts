@@ -143,10 +143,10 @@ export function getAiBaseUrl(): string {
   return AI_BASE_URL;
 }
 
-function buildAuthHeaders(demoMode?: boolean, accept?: string): Record<string, string> {
+function buildAuthHeaders(_demoMode?: boolean, accept?: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (accept) headers.Accept = accept;
-  if (!demoMode && typeof localStorage !== 'undefined') {
+  if (typeof localStorage !== 'undefined') {
     const token = localStorage.getItem('touros_token');
     if (token) headers.Authorization = `Bearer ${token}`;
   }
@@ -401,6 +401,7 @@ export async function fetchAiHealth(): Promise<AiHealthInfo> {
 
 export async function fetchDemoUsers(): Promise<DemoUserItem[]> {
   const res = await fetch(`${AI_BASE_URL}/demo-users`, {
+    headers: buildAuthHeaders(true, 'application/json'),
     credentials: 'include',
   });
   if (!res.ok) throw new Error('Failed to load demo users');

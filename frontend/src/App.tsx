@@ -107,7 +107,6 @@ export default function App() {
  <Suspense fallback={<PageLoading />}>
  <Routes>
  <Route path="/login"element={user ? <Navigate to="/"replace /> : <Login />} />
- <Route path="/ai-demo" element={<AIDemoConsole />} />
 
  {/* ALL PROTECTED ROUTES */}
  <Route element={<ProtectedRoute />}>
@@ -126,6 +125,7 @@ export default function App() {
  <Route element={<ProtectedRoute allowedRoles={['founder']} />}>
  <Route path="/employees"element={<FounderEmployees />} />
  <Route path="/costs"element={<Navigate to="/revenue" replace />} />
+ <Route path="/ai-demo" element={<AIDemoConsole />} />
  </Route>
 
  {/* Founder & Operations Protected Routes */}

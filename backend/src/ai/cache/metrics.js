@@ -5,11 +5,17 @@
 const crypto = require("crypto");
 const config = require("../config");
 
-function estimateCostUsd(tokensIn, tokensOut) {
+function estimateCostUsd(tokensIn, tokensOut, cachedTokensIn = 0) {
+  const rates = config.getTokenRatesUsd();
+  const totalIn = Math.max(0, Number(tokensIn || 0));
+  const cachedIn = Math.min(totalIn, Math.max(0, Number(cachedTokensIn || 0)));
+  const billableIn = Math.max(0, totalIn - cachedIn);
+  const outTok = Math.max(0, Number(tokensOut || 0));
   return Number(
     (
-      (Number(tokensIn || 0) / 1_000_000) * config.costPer1mInputUsd +
-      (Number(tokensOut || 0) / 1_000_000) * config.costPer1mOutputUsd
+      (billableIn / 1_000_000) * rates.input +
+      (cachedIn / 1_000_000) * rates.cachedInput +
+      (outTok / 1_000_000) * rates.output
     ).toFixed(6)
   );
 }

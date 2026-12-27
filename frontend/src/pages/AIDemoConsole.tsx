@@ -4,8 +4,6 @@ import {
   Send,
   ShieldCheck,
   Zap,
-  Wrench,
-  BookOpen,
   RefreshCw,
   ArrowLeft,
   FileText,
@@ -33,6 +31,8 @@ import {
 import { CitationModal } from '../components/ai/CitationModal';
 import { BookingDraftActionCard } from '../components/ai/BookingDraftActionCard';
 import { MapCard } from '../components/ai/MapCard';
+import { MarkdownMessage } from '../components/ai/MarkdownMessage';
+import { MessageDetailsDrawer } from '../components/ai/MessageDetailsDrawer';
 
 interface Msg {
   id: string;
@@ -81,6 +81,7 @@ export default function AIDemoConsole() {
   const [notifItems, setNotifItems] = useState<NotificationLogItem[]>([]);
   const [notifyMode, setNotifyMode] = useState('dry_run');
   const [panelErr, setPanelErr] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string>(() => `dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const canViewAudit = activeUser?.role === 'founder' || activeUser?.role === 'operations';
@@ -168,6 +169,7 @@ export default function AIDemoConsole() {
     await streamAiChat(
       endpoint,
       {
+        session_id: sessionId,
         message: clean,
         role: activeUser.role,
         user_id: activeUser.id,
@@ -265,7 +267,10 @@ export default function AIDemoConsole() {
                 return (
                   <button
                     key={idx}
-                    onClick={() => setActiveUser(u)}
+                    onClick={() => {
+                      setActiveUser(u);
+                      setSessionId(`dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
+                    }}
                     className={`w-full text-left p-2.5 rounded-lg border text-xs transition-colors ${
                       selected ? 'bg-emerald-50 border-[#166534]' : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
@@ -471,13 +476,19 @@ export default function AIDemoConsole() {
             {msgs.map((m) => (
               <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div
-                  className={`max-w-[90%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[90%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
                     m.role === 'user'
-                      ? 'bg-[#166534] text-white'
+                      ? 'bg-[#166534] text-white whitespace-pre-wrap'
                       : 'bg-[#F8FAFC] border border-slate-200 text-slate-800'
                   }`}
                 >
-                  {m.text || (busy ? 'Đang xử lý...' : '')}
+                  {m.role === 'user' ? (
+                    m.text
+                  ) : m.text ? (
+                    <MarkdownMessage content={m.text} />
+                  ) : (
+                    <span>{busy ? 'Đang xử lý...' : ''}</span>
+                  )}
 
                   {m.mapData && <MapCard mapData={m.mapData} />}
 
@@ -485,41 +496,17 @@ export default function AIDemoConsole() {
                     <BookingDraftActionCard draft={m.hitlDraft} role={activeUser.role} userId={activeUser.id} demoMode={true} />
                   )}
 
-                  {m.citations && m.citations.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-slate-200 flex flex-wrap gap-1.5">
-                      {m.citations.map((c, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => setActiveCit(c)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-medium"
-                        >
-                          <BookOpen className="w-3 h-3" /> {c.doc_id} — {c.section}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
                   {m.role === 'assistant' && (
-                    <div className="mt-2 pt-1.5 border-t border-slate-200 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
-                      {m.cacheInfo?.hit ? (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
-                          <Zap className="w-3 h-3" /> Semantic Cache HIT ({(m.cacheInfo.similarity * 100).toFixed(0)}%)
-                        </span>
-                      ) : m.fallbackMode ? (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 font-medium">
-                          {m.fallbackLabel || 'Chế độ không dùng key (Fallback)'}
-                        </span>
-                      ) : (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">{m.mode || 'agent'}</span>
-                      )}
-                      {m.totalMs !== undefined && <span>{m.totalMs} ms</span>}
-                      {m.tools && m.tools.length > 0 && (
-                        <span className="inline-flex items-center gap-1 font-mono text-slate-600">
-                          <Wrench className="w-3 h-3" />
-                          {m.tools.map((t) => `${t.tool}(${t.latency_ms}ms)`).join(' → ')}
-                        </span>
-                      )}
-                    </div>
+                    <MessageDetailsDrawer
+                      citations={m.citations}
+                      tools={m.tools}
+                      cacheInfo={m.cacheInfo}
+                      totalMs={m.totalMs}
+                      mode={m.mode}
+                      fallbackMode={m.fallbackMode}
+                      fallbackLabel={m.fallbackLabel}
+                      onSelectCitation={setActiveCit}
+                    />
                   )}
                 </div>
               </div>

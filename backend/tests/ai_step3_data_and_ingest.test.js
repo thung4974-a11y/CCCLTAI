@@ -150,21 +150,23 @@ async function main() {
     delete cleanEnv.GEMINI_API_KEY;
     delete cleanEnv.LLM_API_KEY;
     cleanEnv.LLM_PROVIDER = "gemini";
+    const { loadKnowledgeBase } = require("../src/ai/rag/ingest");
+    const kbSnapshot = loadKnowledgeBase(config.kbDir);
     const out = execFileSync(process.execPath, [INGEST_CLI], { encoding: "utf8", env: cleanEnv });
-    assert.ok(out.includes("Số tài liệu Markdown: 14"), "Phải nạp đúng 14 tài liệu");
-    assert.ok(out.includes("Tổng số đoạn (chunks): 42"), "Phải tách đúng 42 đoạn");
+    assert.ok(out.includes(`Số tài liệu Markdown: ${kbSnapshot.fileCount}`), `Phải nạp đúng ${kbSnapshot.fileCount} tài liệu`);
+    assert.ok(out.includes(`Tổng số đoạn (chunks): ${kbSnapshot.chunks.length}`), `Phải tách đúng ${kbSnapshot.chunks.length} đoạn`);
     assert.ok(out.includes("FALLBACK_NO_KEY"), "Phải báo rõ FALLBACK_NO_KEY khi chưa có key");
     assert.ok(fs.existsSync(MANIFEST_PATH), "Phải ghi kb_manifest.json");
     assert.strictEqual(fs.existsSync(CACHE_PATH), false, "Không được ghi vector giả vào embeddings_cache.json khi thiếu key");
 
     const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
-    assert.strictEqual(manifest.file_count, 14);
-    assert.strictEqual(manifest.chunk_count, 42);
+    assert.ok(manifest.file_count >= 14 && manifest.file_count === kbSnapshot.fileCount);
+    assert.ok(manifest.chunk_count >= 42 && manifest.chunk_count === kbSnapshot.chunks.length);
     assert.strictEqual(manifest.embeddings_status, "fallback_no_key");
-    assert.strictEqual(manifest.documents.length, 14);
+    assert.strictEqual(manifest.documents.length, kbSnapshot.fileCount);
     assert.ok(/^[a-f0-9]{64}$/.test(manifest.corpus_hash), "corpus_hash phải là SHA-256 hợp lệ");
 
-    console.log(`  ✓ PASS: 14 docs, 42 chunks, corpus_hash=${manifest.corpus_hash.slice(0, 12)}..., kb_manifest.json OK, không ghi cache giả`);
+    console.log(`  ✓ PASS: ${manifest.file_count} docs, ${manifest.chunk_count} chunks, corpus_hash=${manifest.corpus_hash.slice(0, 12)}..., kb_manifest.json OK, không ghi cache giả`);
     passed++;
   }
 
@@ -204,12 +206,13 @@ async function main() {
       process.env.GEMINI_API_KEY = "AIzaSyMockKeyForCacheTest123456";
       process.env.LLM_PROVIDER = "gemini";
 
-      // First run: computes & writes cache in batches (42 chunks / 20 = 3 calls)
+      // First run: computes & writes cache in batches (ceil(chunks / 20) calls)
       const r1 = new HybridRetriever(config.kbDir, { embeddingsCachePath: tmpCache });
+      const expectedBatches = Math.ceil(r1.chunks.length / 20);
       const res1 = await r1.ensureGeminiEmbeddings();
       assert.strictEqual(res1.ok, true);
       assert.strictEqual(res1.source, "gemini_api_cached");
-      assert.strictEqual(apiCallCount, 3, `42 chunks với batchSize=20 phải gọi đúng 3 lần, thực tế ${apiCallCount}`);
+      assert.strictEqual(apiCallCount, expectedBatches, `${r1.chunks.length} chunks với batchSize=20 phải gọi đúng ${expectedBatches} lần, thực tế ${apiCallCount}`);
       assert.ok(fs.existsSync(tmpCache), "Phải ghi file cache tạm");
 
       // Second run: reloads directly from disk, ZERO API calls
@@ -217,7 +220,7 @@ async function main() {
       const res2 = await r2.ensureGeminiEmbeddings();
       assert.strictEqual(res2.ok, true);
       assert.strictEqual(res2.source, "cache");
-      assert.strictEqual(apiCallCount, 3, "Lần 2 phải đọc từ cache, không được gọi thêm API");
+      assert.strictEqual(apiCallCount, expectedBatches, "Lần 2 phải đọc từ cache, không được gọi thêm API");
 
       // Model changed -> auto invalidate
       const invalidatedModel = loadEmbeddingsCache(tmpCache, "different-embedding-model", r1.corpusHash);

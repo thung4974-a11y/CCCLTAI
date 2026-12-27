@@ -44,9 +44,10 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
     mapRef.current = map;
 
     let errorCount = 0;
-    const tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap contributors',
+    const tileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd',
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
     });
     tileLayer.on('tileerror', () => {
       errorCount += 1;
@@ -105,7 +106,7 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
       ) : (
         <div className="p-2.5 bg-amber-50/70 border-b border-amber-200 text-[11px] text-amber-900 flex items-start gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
-          <span>Không tải được ảnh bản đồ OpenStreetMap (offline hoặc bị chặn mạng). Vẫn hiển thị danh sách điểm và khoảng cách bên dưới.</span>
+          <span>Không tải được ảnh nền bản đồ (offline hoặc bị chặn mạng). Vẫn hiển thị danh sách điểm và khoảng cách bên dưới.</span>
         </div>
       )}
 
@@ -135,7 +136,7 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
 
         <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[10px] text-slate-500">
-            {mapData.source} · {mapData.attribution || '© OpenStreetMap contributors'}
+            {mapData.source} · {mapData.attribution || '© OpenStreetMap contributors © CARTO'}
           </span>
           {mapData.google_maps_url && (
             <a

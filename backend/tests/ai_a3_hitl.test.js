@@ -102,7 +102,11 @@ async function main() {
     assert.ok(errSeats.startsWith("VALIDATION_ERROR:"));
 
     // Out-of-whitelist fields (total_amount, status, role) must be ignored
+    // Confirm on schedule #8 (Test 1 already confirmed same CCCD 001099000088 on schedule #1)
     const okRes = await toolbox.confirmDraftBooking(saleOwner, draftId, {
+      tour_schedule_id: 8,
+      full_name: "Lê Minh Khang",
+      phone: "0900111099",
       seats: 1,
       total_amount: 1,
       role: "founder",

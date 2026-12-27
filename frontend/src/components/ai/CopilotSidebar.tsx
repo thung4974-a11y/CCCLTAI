@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, X, Send, Wrench, Zap, BookOpen, ChevronDown, ChevronUp } from 'lucide-react';
+import { Sparkles, X, Send } from 'lucide-react';
 import {
   streamAiChat,
   type CitationItem,
@@ -11,6 +11,8 @@ import {
 import { CitationModal } from './CitationModal';
 import { BookingDraftActionCard } from './BookingDraftActionCard';
 import { MapCard } from './MapCard';
+import { MarkdownMessage } from './MarkdownMessage';
+import { MessageDetailsDrawer } from './MessageDetailsDrawer';
 
 interface ChatMessage {
   id: string;
@@ -67,7 +69,7 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeCit, setActiveCit] = useState<CitationItem | null>(null);
-  const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
+  const sessionIdRef = useRef<string>(`cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -93,7 +95,7 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
 
     await streamAiChat(
       '/ai/chat',
-      { message: clean, role, user_id: userId, team_id: teamId, use_cache: true },
+      { session_id: sessionIdRef.current, message: clean, role, user_id: userId, team_id: teamId, use_cache: true },
       {
         onCacheInfo: (info) =>
           setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, cacheInfo: info } : m))),
@@ -186,13 +188,19 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
             {messages.map((m) => (
               <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
                 <div
-                  className={`max-w-[92%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[92%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
                     m.role === 'user'
-                      ? 'bg-[#166534] text-white'
+                      ? 'bg-[#166534] text-white whitespace-pre-wrap'
                       : 'bg-white border border-[#E2E8E3] text-[#17201A] shadow-sm'
                   }`}
                 >
-                  {m.text || (busy ? 'Đang suy nghĩ...' : '')}
+                  {m.role === 'user' ? (
+                    m.text
+                  ) : m.text ? (
+                    <MarkdownMessage content={m.text} />
+                  ) : (
+                    <span>{busy ? 'Đang suy nghĩ...' : ''}</span>
+                  )}
 
                   {m.role === 'assistant' && m.mapData && (
                     <MapCard mapData={m.mapData} />
@@ -202,58 +210,16 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
                     <BookingDraftActionCard draft={m.hitlDraft} role={role} userId={userId} />
                   )}
 
-                  {m.role === 'assistant' && m.citations && m.citations.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-                      {m.citations.map((c, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => setActiveCit(c)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-medium"
-                        >
-                          <BookOpen className="w-3 h-3" />
-                          <span>{c.doc_id}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {m.role === 'assistant' && (m.cacheInfo || m.fallbackMode || (m.tools && m.tools.length > 0)) && (
-                    <div className="mt-2 pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {m.cacheInfo?.hit && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
-                            <Zap className="w-2.5 h-2.5" />
-                            Cache HIT ({(m.cacheInfo.similarity * 100).toFixed(0)}%)
-                          </span>
-                        )}
-                        {m.fallbackMode && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-700 font-medium">
-                            {m.fallbackLabel || 'Chế độ không dùng key (Fallback)'}
-                          </span>
-                        )}
-                        {m.totalMs !== undefined && <span>{m.totalMs} ms</span>}
-                      </div>
-                      {m.tools && m.tools.length > 0 && (
-                        <button
-                          onClick={() => setExpandedTraceId(expandedTraceId === m.id ? null : m.id)}
-                          className="inline-flex items-center gap-0.5 text-slate-600 hover:text-[#166534]"
-                        >
-                          <Wrench className="w-2.5 h-2.5" />
-                          <span>{m.tools.length} tool(s)</span>
-                          {expandedTraceId === m.id ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {expandedTraceId === m.id && m.tools && (
-                    <div className="mt-1.5 p-2 rounded bg-slate-50 border border-slate-200 text-[10px] font-mono space-y-1 text-slate-700">
-                      {m.tools.map((t, i) => (
-                        <div key={i}>
-                          #{t.step} {t.tool} ({t.status}) — {t.latency_ms}ms
-                        </div>
-                      ))}
-                    </div>
+                  {m.role === 'assistant' && (
+                    <MessageDetailsDrawer
+                      citations={m.citations}
+                      tools={m.tools}
+                      cacheInfo={m.cacheInfo}
+                      totalMs={m.totalMs}
+                      fallbackMode={m.fallbackMode}
+                      fallbackLabel={m.fallbackLabel}
+                      onSelectCitation={setActiveCit}
+                    />
                   )}
                 </div>
               </div>

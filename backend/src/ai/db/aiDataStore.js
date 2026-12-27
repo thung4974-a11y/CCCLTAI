@@ -15,7 +15,14 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const config = require("../config");
-const { maskCitizenIdForAI, maskPhoneForAI, scrubOutputPii } = require("../agent/piiGuard");
+const {
+  maskCitizenIdForAI,
+  maskPhoneForAI,
+  scrubOutputPii,
+  hashCitizenId,
+  isSameCitizenIdHash,
+} = require("../agent/piiGuard");
+const { stripAccents } = require("../rag/tokenizerVi");
 
 function deepScrubPii(value) {
   if (value === null || value === undefined) return value;
@@ -36,6 +43,8 @@ function deepScrubPii(value) {
         out[k] = v ? maskPhoneForAI(String(v)) : "";
       } else if (kl === "email") {
         out[k] = v ? "[EMAIL_ĐÃ_CHE]" : "";
+      } else if (kl === "dob" || kl === "date_of_birth" || kl === "ngay_sinh") {
+        out[k] = v ? "[DOB_ĐÃ_CHE]" : "";
       } else if (kl.includes("token") || kl.includes("api_key") || kl.includes("password") || kl === "chat_id") {
         out[k] = "[REDACTED]";
       } else {
@@ -145,6 +154,7 @@ function buildAnonymizedMemoryData() {
       phone: `0900222${String(i).padStart(3, "0")}`,
       email: `khach${String(i).padStart(2, "0")}@demo.touros.local`,
       citizen_id_masked: maskCitizenIdForAI(rawCccd),
+      citizen_id_hash: hashCitizenId(rawCccd),
       dob: `${1990 + (i % 14)}-${String((i % 12) + 1).padStart(2, "0")}-${String((i % 25) + 1).padStart(2, "0")}`,
       creator_id: i <= 12 ? 6 : i <= 20 ? 7 : 8,
     });
@@ -234,6 +244,7 @@ class AIDataStore {
     this._mysqlChecked = false;
     this._mysqlAvailable = false;
     this._draftLocks = new Map(); // Per-draft async mutex for atomic confirm in RAM fallback
+    this._scheduleLocks = new Map(); // Per-schedule async mutex to prevent last-seat race in RAM fallback
     this.commissionRanks = JSON.parse(
       fs.readFileSync(path.join(config.structuredDir, "commission_policy_10_ranks.json"), "utf8")
     );
@@ -253,73 +264,129 @@ class AIDataStore {
     return this._pool;
   }
 
+  setPoolForTest(mockPool) {
+    this._pool = mockPool || false;
+    this._forceLiveDbForTest = Boolean(mockPool);
+    this._mysqlChecked = false;
+    this._mysqlAvailable = false;
+    this._mysqlInitPromise = null;
+  }
+
+  shouldUseLiveDb(ctxOrOptions = {}) {
+    if (ctxOrOptions && ctxOrOptions.useLiveDb === false) return false;
+    if (
+      String(process.env.ALLOW_DB_MISSING_FOR_UNIT_TEST || "").toLowerCase() === "true" &&
+      !this._forceLiveDbForTest
+    ) {
+      return false;
+    }
+    return Boolean(this._getPool());
+  }
+
+  _matchLocationFromText(text) {
+    const s = stripAccents(String(text || "").toLowerCase());
+    if (!s) return null;
+    for (const loc of this.locationsData.locations || []) {
+      const candidates = [loc.canonical_name, ...(loc.aliases || [])];
+      if (candidates.some((a) => a && s.includes(stripAccents(String(a).toLowerCase())))) {
+        return loc;
+      }
+    }
+    return null;
+  }
+
+  _mapLevelToRankCode(level, explicitRankCode = null) {
+    if (explicitRankCode && this.commissionRanks.some((r) => r.code === explicitRankCode)) {
+      return explicitRankCode;
+    }
+    const norm = stripAccents(String(level || "").toLowerCase()).trim();
+    if (!norm) return "s1";
+    for (const r of this.commissionRanks || []) {
+      const posNorm = stripAccents(String(r.position || "").toLowerCase()).trim();
+      if (posNorm === norm || norm.includes(posNorm)) return r.code;
+    }
+    const slM = norm.match(/sale\s*leader\s*([1-4])/);
+    if (slM) return `sl${slM[1]}`;
+    const sM = norm.match(/sale\s*([1-5])/);
+    if (sM) return `s${sM[1]}`;
+    if (norm.includes("giam doc")) return "gdkd";
+    return "s1";
+  }
+
   async ensureAiTables() {
     const pool = this._getPool();
-    if (!pool || this._mysqlChecked) return this._mysqlAvailable;
-    this._mysqlChecked = true;
-    try {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS ai_booking_drafts (
-          draft_id VARCHAR(64) PRIMARY KEY,
-          action_type VARCHAR(40) NOT NULL DEFAULT 'create_booking',
-          session_id VARCHAR(100),
-          creator_id INT NOT NULL,
-          creator_role VARCHAR(30) NOT NULL,
-          tour_schedule_id INT,
-          vault_id VARCHAR(60),
-          fields_json LONGTEXT NOT NULL,
-          missing_fields_json TEXT NOT NULL,
-          warnings_json TEXT NOT NULL,
-          status VARCHAR(24) DEFAULT 'pending',
-          confirmed_booking_code VARCHAR(64) NULL,
-          result_json LONGTEXT NULL,
-          expires_at BIGINT NOT NULL,
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          UNIQUE KEY uk_ai_draft_booking_code (confirmed_booking_code)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-      `);
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS ai_metrics_logs (
-          id BIGINT AUTO_INCREMENT PRIMARY KEY,
-          request_id VARCHAR(40) NOT NULL,
-          role VARCHAR(30) NOT NULL,
-          scope VARCHAR(20) NOT NULL,
-          intent_bucket VARCHAR(40),
-          cache_hit TINYINT(1) DEFAULT 0,
-          cache_similarity DOUBLE DEFAULT 0,
-          llm_calls_made INT DEFAULT 0,
-          llm_calls_saved INT DEFAULT 0,
-          api_calls_saved INT DEFAULT 0,
-          tokens_in INT DEFAULT 0,
-          tokens_out INT DEFAULT 0,
-          estimated_cost_usd DECIMAL(10,6) DEFAULT 0,
-          ttft_ms INT DEFAULT 0,
-          total_latency_ms INT DEFAULT 0,
-          fallback_mode TINYINT(1) DEFAULT 0,
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-      `);
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS ai_notifications (
-          id BIGINT AUTO_INCREMENT PRIMARY KEY,
-          draft_id VARCHAR(64) NULL,
-          channel VARCHAR(32) NOT NULL DEFAULT 'telegram',
-          recipient_alias VARCHAR(64) NOT NULL,
-          mode VARCHAR(16) NOT NULL DEFAULT 'dry_run',
-          status VARCHAR(32) NOT NULL,
-          preview_masked TEXT NOT NULL,
-          creator_id INT NULL,
-          creator_role VARCHAR(32) NULL,
-          error_message TEXT NULL,
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-      `);
-      this._mysqlAvailable = true;
-    } catch (_) {
-      this._mysqlAvailable = false;
-    }
-    return this._mysqlAvailable;
+    if (!pool) return false;
+    if (this._mysqlChecked) return this._mysqlAvailable;
+    if (this._mysqlInitPromise) return this._mysqlInitPromise;
+    this._mysqlInitPromise = (async () => {
+      try {
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS ai_booking_drafts (
+            draft_id VARCHAR(64) PRIMARY KEY,
+            action_type VARCHAR(40) NOT NULL DEFAULT 'create_booking',
+            session_id VARCHAR(100),
+            creator_id INT NOT NULL,
+            creator_role VARCHAR(30) NOT NULL,
+            tour_schedule_id INT,
+            vault_id VARCHAR(60),
+            fields_json LONGTEXT NOT NULL,
+            missing_fields_json TEXT NOT NULL,
+            warnings_json TEXT NOT NULL,
+            status VARCHAR(24) DEFAULT 'pending',
+            confirmed_booking_code VARCHAR(64) NULL,
+            result_json LONGTEXT NULL,
+            expires_at BIGINT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uk_ai_draft_booking_code (confirmed_booking_code)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS ai_metrics_logs (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            request_id VARCHAR(40) NOT NULL,
+            role VARCHAR(30) NOT NULL,
+            scope VARCHAR(20) NOT NULL,
+            intent_bucket VARCHAR(40),
+            cache_hit TINYINT(1) DEFAULT 0,
+            cache_similarity DOUBLE DEFAULT 0,
+            llm_calls_made INT DEFAULT 0,
+            llm_calls_saved INT DEFAULT 0,
+            api_calls_saved INT DEFAULT 0,
+            tokens_in INT DEFAULT 0,
+            tokens_out INT DEFAULT 0,
+            estimated_cost_usd DECIMAL(10,6) DEFAULT 0,
+            ttft_ms INT DEFAULT 0,
+            total_latency_ms INT DEFAULT 0,
+            fallback_mode TINYINT(1) DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS ai_notifications (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            draft_id VARCHAR(64) NULL,
+            channel VARCHAR(32) NOT NULL DEFAULT 'telegram',
+            recipient_alias VARCHAR(64) NOT NULL,
+            mode VARCHAR(16) NOT NULL DEFAULT 'dry_run',
+            status VARCHAR(32) NOT NULL,
+            preview_masked TEXT NOT NULL,
+            creator_id INT NULL,
+            creator_role VARCHAR(32) NULL,
+            error_message TEXT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        this._mysqlAvailable = true;
+      } catch (_) {
+        this._mysqlAvailable = false;
+      } finally {
+        this._mysqlChecked = true;
+        this._mysqlInitPromise = null;
+      }
+      return this._mysqlAvailable;
+    })();
+    return this._mysqlInitPromise;
   }
 
   getStorageMode() {
@@ -433,6 +500,23 @@ class AIDataStore {
     }
   }
 
+  async withScheduleLock(scheduleId, fn) {
+    const key = String(scheduleId || "global");
+    const prevLock = this._scheduleLocks.get(key) || Promise.resolve();
+    let release;
+    const myLock = new Promise((resolve) => { release = resolve; });
+    this._scheduleLocks.set(key, prevLock.then(() => myLock));
+    await prevLock;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this._scheduleLocks.get(key) === myLock) {
+        this._scheduleLocks.delete(key);
+      }
+    }
+  }
+
   async confirmDraftAtomic(draftId, workerFn) {
     // Serialize concurrent calls for the same draftId (in-process lock + MySQL FOR UPDATE when available)
     const prevLock = this._draftLocks.get(draftId) || Promise.resolve();
@@ -442,9 +526,9 @@ class AIDataStore {
     await prevLock;
 
     try {
-      const useMysql = await this.ensureAiTables();
-      if (useMysql) {
-        const pool = this._getPool();
+      const pool = this._getPool();
+      const useMysql = (await this.ensureAiTables()) || (this._forceLiveDbForTest && Boolean(pool && typeof pool.getConnection === "function"));
+      if (useMysql && pool) {
         let conn = null;
         try {
           if (typeof pool.getConnection === "function") {
@@ -469,7 +553,8 @@ class AIDataStore {
                 result_json: r.result_json ? JSON.parse(r.result_json) : null,
                 expires_at: Number(r.expires_at),
               };
-              const outcome = await workerFn(lockedDraft);
+              // Pass the SAME transaction connection `conn` into workerFn so booking + draft commit atomically!
+              const outcome = await workerFn(lockedDraft, conn);
               if (outcome && outcome._markStatus) {
                 await conn.query("UPDATE ai_booking_drafts SET status = ? WHERE draft_id = ?", [outcome._markStatus, draftId]);
                 const memD = this.mem.drafts.get(draftId);
@@ -499,9 +584,9 @@ class AIDataStore {
           if (conn) {
             try { await conn.rollback(); } catch (_) {}
           }
-          // Re-throw application-level errors (EXPIRED, PERMISSION_DENIED, INVALID_STATE, VALIDATION_ERROR)
+          // Re-throw application-level errors (EXPIRED, PERMISSION_DENIED, INVALID_STATE, VALIDATION_ERROR, CAPACITY_EXCEEDED, DUPLICATE_BOOKING)
           const msg = String(err && err.message || "");
-          if (/^(EXPIRED|PERMISSION_DENIED|INVALID_STATE|VALIDATION_ERROR|NOT_FOUND|NOTIFY_DISABLED):/.test(msg)) {
+          if (/^(EXPIRED|PERMISSION_DENIED|INVALID_STATE|VALIDATION_ERROR|NOT_FOUND|NOTIFY_DISABLED|CAPACITY_EXCEEDED|DUPLICATE_BOOKING):/.test(msg)) {
             throw err;
           }
         } finally {
@@ -512,7 +597,7 @@ class AIDataStore {
       // RAM fallback path (serialized by per-draft mutex above)
       const memDraft = this.mem.drafts.get(draftId);
       if (!memDraft) throw new Error("NOT_FOUND: Không tìm thấy bản nháp hoặc đã hết hạn.");
-      const outcome = await workerFn({ ...memDraft, fields: { ...(memDraft.fields || {}) } });
+      const outcome = await workerFn({ ...memDraft, fields: { ...(memDraft.fields || {}) } }, null);
       if (outcome && outcome._markStatus) {
         memDraft.status = outcome._markStatus;
         memDraft.updated_at = new Date().toISOString();
@@ -711,6 +796,566 @@ class AIDataStore {
     return this.mem.notifications
       .filter((r) => !draftId || r.draft_id === String(draftId))
       .slice(0, maxRows);
+  }
+
+  // ── Live MySQL Operational Data Queries (gracefully return null on error so caller falls back to mem) ──
+
+  async queryLiveSchedules({ locationId = null, scheduleId = null, tourId = null, month = null, onlyOpen = false, today = null } = {}) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      const where = ["COALESCE(ts.status, 'scheduled') != 'cancelled'"];
+      const params = [];
+      if (scheduleId !== null && scheduleId !== undefined) {
+        where.push("ts.id = ?");
+        params.push(Number(scheduleId));
+      }
+      if (tourId !== null && tourId !== undefined) {
+        where.push("t.id = ?");
+        params.push(Number(tourId));
+      }
+      if (onlyOpen) {
+        where.push("COALESCE(ts.status, 'scheduled') IN ('scheduled', 'ongoing')");
+        if (today) {
+          where.push("ts.start_date >= ?");
+          params.push(today);
+        }
+      }
+      if (month && /^\d{4}-\d{2}$/.test(month)) {
+        where.push("DATE_FORMAT(ts.start_date, '%Y-%m') = ?");
+        params.push(month);
+      }
+
+      const sql = `
+        SELECT
+          ts.id AS schedule_id,
+          t.id AS tour_id,
+          t.name AS tour_name,
+          t.location AS tour_location,
+          t.type AS tour_type,
+          ts.slot_code,
+          COALESCE(ts.label, t.name) AS label,
+          DATE_FORMAT(ts.start_date, '%Y-%m-%d') AS start_date,
+          DATE_FORMAT(ts.end_date, '%Y-%m-%d') AS end_date,
+          COALESCE(ts.max_pax, t.max_pax, 20) AS max_pax,
+          COALESCE(ts.booked_pax, 0) AS booked_pax,
+          COALESCE(ts.car_slots, 16) AS car_slots,
+          COALESCE(ts.car_type, '16 chỗ') AS car_type,
+          COALESCE(ts.booked_car_pax, 0) AS booked_car_pax,
+          COALESCE(ts.base_price, t.base_price, 0) AS base_price,
+          COALESCE(ts.combo_price, t.combo_price, 0) AS combo_price,
+          COALESCE(ts.medal_price, t.medal_price, 0) AS medal_price,
+          COALESCE(ts.status, 'scheduled') AS status,
+          ts.guide_id,
+          ts.guide_ids
+        FROM tours t
+        INNER JOIN tour_schedules ts ON t.id = ts.tour_id
+        WHERE ${where.join(" AND ")}
+        ORDER BY ts.start_date ASC, ts.id ASC
+      `;
+      const [rows] = await pool.query(sql, params);
+      if (!Array.isArray(rows)) return null;
+
+      let mapped = rows.map((r) => {
+        const locObj = this._matchLocationFromText(`${r.tour_name || ""} ${r.label || ""} ${r.tour_location || ""}`);
+        const maxPax = Number(r.max_pax || 20);
+        const bookedPax = Number(r.booked_pax || 0);
+        const carSlots = Number(r.car_slots || 16);
+        const bookedCarPax = Number(r.booked_car_pax || 0);
+        const startDate = String(r.start_date || "").slice(0, 10);
+        const endDate = String(r.end_date || startDate).slice(0, 10);
+        return {
+          schedule_id: Number(r.schedule_id),
+          tour_id: Number(r.tour_id),
+          tour_name: r.tour_name || r.label,
+          location_id: locObj ? locObj.location_id : null,
+          location: r.tour_location || (locObj ? locObj.province : ""),
+          difficulty: locObj ? locObj.difficulty : (r.tour_type || ""),
+          duration_label: startDate && endDate && endDate !== startDate ? `${startDate} → ${endDate}` : "1 ngày",
+          label: r.label || r.tour_name,
+          start_date: startDate,
+          end_date: endDate,
+          max_pax: maxPax,
+          booked_pax: bookedPax,
+          remaining_pax: Math.max(0, maxPax - bookedPax),
+          car_slots: carSlots,
+          car_type: r.car_type || "16 chỗ",
+          booked_car_pax: bookedCarPax,
+          remaining_car_slots: Math.max(0, carSlots - bookedCarPax),
+          base_price: Number(r.base_price || 0),
+          combo_price: Number(r.combo_price || 0),
+          medal_price: Number(r.medal_price || 0),
+          status: r.status || "scheduled",
+          guide_id: r.guide_id !== null && r.guide_id !== undefined ? Number(r.guide_id) : null,
+          guide_ids: r.guide_ids || "[]",
+          data_source: "mysql_live",
+        };
+      });
+
+      if (locationId) {
+        mapped = mapped.filter((r) => r.location_id === locationId);
+      }
+      return mapped;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async queryLiveVoucherByCode(code) {
+    const pool = this._getPool();
+    if (!pool || !code) return null;
+    try {
+      const [rows] = await pool.query(
+        `SELECT id, code, customer_id, value, status, DATE_FORMAT(expiry_date, '%Y-%m-%d') AS expiry_date
+         FROM vouchers WHERE UPPER(code) = ? LIMIT 1`,
+        [String(code).trim().toUpperCase()]
+      );
+      if (!Array.isArray(rows)) return null;
+      return { found: rows.length > 0, voucher: rows[0] || null };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async queryLiveTeamMemberIds(teamId, leaderId = null) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      let resolvedTeamId = teamId ? Number(teamId) : null;
+      if (!resolvedTeamId && leaderId) {
+        const [tRows] = await pool.query("SELECT id FROM teams WHERE leader_id = ? LIMIT 1", [Number(leaderId)]);
+        if (tRows && tRows[0]) resolvedTeamId = Number(tRows[0].id);
+      }
+      if (!resolvedTeamId) return [];
+      const [mRows] = await pool.query("SELECT user_id FROM team_members WHERE team_id = ?", [resolvedTeamId]);
+      return Array.isArray(mRows) ? mRows.map((m) => Number(m.user_id)) : [];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async queryLiveCommissionData(uid, ym, ctx) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      let targetUid = Number(uid);
+      if (ctx && ctx.scope === "TEAM" && targetUid !== Number(ctx.user_id)) {
+        const memIds = await this.queryLiveTeamMemberIds(ctx.team_id, ctx.user_id);
+        if (!Array.isArray(memIds) || !memIds.includes(targetUid)) {
+          targetUid = Number(ctx.user_id);
+        }
+      }
+      const [uRows] = await pool.query(
+        "SELECT id, full_name, role, level, status FROM users WHERE id = ? LIMIT 1",
+        [targetUid]
+      );
+      if (!Array.isArray(uRows) || !uRows[0]) return null;
+      const u = uRows[0];
+      const rankCode = this._mapLevelToRankCode(u.level, u.rank_code);
+
+      const [bkRows] = await pool.query(
+        `SELECT COUNT(*) AS booking_count, COALESCE(SUM(paid_amount), 0) AS personal_revenue
+         FROM bookings
+         WHERE creator_id = ? AND status != 'cancelled' AND DATE_FORMAT(created_at, '%Y-%m') = ?`,
+        [targetUid, ym]
+      );
+      const personalRevenue = Number((bkRows && bkRows[0] && bkRows[0].personal_revenue) || 0);
+      const bookingCount = Number((bkRows && bkRows[0] && bkRows[0].booking_count) || 0);
+
+      let teamRev = 0;
+      const [ledTeams] = await pool.query("SELECT id FROM teams WHERE leader_id = ? LIMIT 1", [targetUid]);
+      if (ledTeams && ledTeams[0]) {
+        const [tBk] = await pool.query(
+          `SELECT COALESCE(SUM(b.paid_amount), 0) AS team_revenue
+           FROM bookings b
+           INNER JOIN team_members tm ON tm.user_id = b.creator_id
+           WHERE tm.team_id = ? AND b.creator_id != ? AND b.status != 'cancelled'
+             AND DATE_FORMAT(b.created_at, '%Y-%m') = ?`,
+          [Number(ledTeams[0].id), targetUid, ym]
+        );
+        teamRev = Number((tBk && tBk[0] && tBk[0].team_revenue) || 0);
+      }
+
+      return {
+        user: u,
+        rankCode,
+        personalRevenue,
+        bookingCount,
+        teamRev,
+        subCounts: { s1: 0, s3: 0, s45: 0 },
+        data_source: "mysql_live",
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async queryLiveTourManifestMasked(scheduleId, ctx) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      const [sRows] = await pool.query(
+        `SELECT ts.id, ts.label, ts.guide_id, ts.guide_ids, t.name AS tour_name
+         FROM tour_schedules ts
+         INNER JOIN tours t ON t.id = ts.tour_id
+         WHERE ts.id = ? LIMIT 1`,
+        [Number(scheduleId)]
+      );
+      if (!Array.isArray(sRows) || !sRows[0]) {
+        return { error: `Không tìm thấy đợt tour #${scheduleId}.`, data_source: "mysql_live" };
+      }
+      const sched = sRows[0];
+      if (ctx && ctx.role === "nv_hdv") {
+        const gids = new Set();
+        if (sched.guide_id) gids.add(Number(sched.guide_id));
+        try {
+          const parsed = typeof sched.guide_ids === "string" ? JSON.parse(sched.guide_ids || "[]") : (sched.guide_ids || []);
+          if (Array.isArray(parsed)) parsed.forEach((g) => gids.add(Number(g)));
+        } catch (_) {}
+        if (!gids.has(Number(ctx.user_id || -1))) {
+          throw new Error("PERMISSION_DENIED: HDV chỉ được xem danh sách khách của đợt tour mình được phân công.");
+        }
+      }
+      const [bRows] = await pool.query(
+        `SELECT b.booking_code, b.pax, b.status, b.special_request,
+                c.full_name, c.phone, c.citizen_id_masked
+         FROM bookings b
+         LEFT JOIN customers c ON c.id = b.customer_id
+         WHERE b.tour_schedule_id = ? AND b.status != 'cancelled'
+         ORDER BY b.id ASC`,
+        [Number(scheduleId)]
+      );
+      const passengers = (bRows || []).map((b) => {
+        let sp = {};
+        try {
+          sp = typeof b.special_request === "string" ? JSON.parse(b.special_request || "{}") : (b.special_request || {});
+        } catch (_) {}
+        return {
+          booking_code: b.booking_code,
+          full_name: b.full_name || "Khách",
+          phone: b.phone || "",
+          cccd_masked: maskCitizenIdForAI(b.citizen_id_masked || ""),
+          pax: Number(b.pax || 1),
+          transport: sp.transport || "Tự túc di chuyển",
+          medal_engraving: sp.has_medal ? (sp.medal_engraving || "") : "Không lấy",
+          status: b.status,
+        };
+      });
+      return {
+        schedule_id: Number(scheduleId),
+        tour_name: sched.tour_name || sched.label,
+        label: sched.label || sched.tour_name,
+        count: passengers.length,
+        passengers,
+        data_source: "mysql_live",
+      };
+    } catch (err) {
+      if (String(err && err.message || "").startsWith("PERMISSION_DENIED:")) throw err;
+      return null;
+    }
+  }
+
+  async queryLiveAvailableGuides(scheduleId) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      const [sRows] = await pool.query(
+        `SELECT id, label, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date
+         FROM tour_schedules WHERE id = ? LIMIT 1`,
+        [Number(scheduleId)]
+      );
+      if (!Array.isArray(sRows) || !sRows[0]) {
+        return { error: `Không tìm thấy đợt tour #${scheduleId}.`, data_source: "mysql_live" };
+      }
+      const sched = sRows[0];
+      const [guides] = await pool.query(
+        `SELECT id, full_name, level FROM users WHERE role IN ('nv_hdv', 'lead_hdv') AND status = 'active' ORDER BY id ASC`
+      );
+      const [overlapping] = await pool.query(
+        `SELECT guide_id, guide_ids FROM tour_schedules
+         WHERE id != ? AND status != 'cancelled' AND start_date <= ? AND end_date >= ?`,
+        [Number(sched.id), sched.end_date, sched.start_date]
+      );
+      const busyIds = new Set();
+      for (const row of overlapping || []) {
+        if (row.guide_id) busyIds.add(Number(row.guide_id));
+        try {
+          const arr = typeof row.guide_ids === "string" ? JSON.parse(row.guide_ids || "[]") : (row.guide_ids || []);
+          if (Array.isArray(arr)) arr.forEach((g) => busyIds.add(Number(g)));
+        } catch (_) {}
+      }
+      const available = (guides || [])
+        .filter((g) => !busyIds.has(Number(g.id)))
+        .map((g) => ({ user_id: Number(g.id), full_name: g.full_name, level: g.level || "HDV", available: true }));
+      return {
+        schedule_id: Number(sched.id),
+        label: sched.label,
+        date_range: `${sched.start_date} → ${sched.end_date}`,
+        available_guides: available,
+        data_source: "mysql_live",
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async queryLiveFinanceSummary(ctx, ym) {
+    const pool = this._getPool();
+    if (!pool) return null;
+    try {
+      let collected = 0;
+      let receivables = 0;
+      let pendingCount = 0;
+      let pendingAmount = 0;
+
+      if (ctx && ctx.scope === "TEAM") {
+        const memIds = await this.queryLiveTeamMemberIds(ctx.team_id, ctx.user_id);
+        if (!Array.isArray(memIds)) return null;
+        if (memIds.length > 0) {
+          const placeholders = memIds.map(() => "?").join(",");
+          const [rows] = await pool.query(
+            `SELECT
+               COALESCE(SUM(paid_amount), 0) AS collected,
+               COALESCE(SUM(CASE WHEN status != 'forfeited' THEN GREATEST(0, total_amount - paid_amount) ELSE 0 END), 0) AS receivables
+             FROM bookings
+             WHERE creator_id IN (${placeholders}) AND status != 'cancelled' AND DATE_FORMAT(created_at, '%Y-%m') = ?`,
+            [...memIds, ym]
+          );
+          if (rows && rows[0]) {
+            collected = Number(rows[0].collected || 0);
+            receivables = Number(rows[0].receivables || 0);
+          }
+        }
+      } else {
+        const [rows] = await pool.query(
+          `SELECT
+             COALESCE(SUM(paid_amount), 0) AS collected,
+             COALESCE(SUM(CASE WHEN status != 'forfeited' THEN GREATEST(0, total_amount - paid_amount) ELSE 0 END), 0) AS receivables
+           FROM bookings
+           WHERE status != 'cancelled' AND DATE_FORMAT(created_at, '%Y-%m') = ?`,
+          [ym]
+        );
+        if (rows && rows[0]) {
+          collected = Number(rows[0].collected || 0);
+          receivables = Number(rows[0].receivables || 0);
+        }
+        try {
+          const [cRows] = await pool.query(
+            `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS amt FROM costs WHERE status = 'pending'`
+          );
+          if (cRows && cRows[0]) {
+            pendingCount = Number(cRows[0].cnt || 0);
+            pendingAmount = Number(cRows[0].amt || 0);
+          }
+        } catch (_) {}
+      }
+
+      return {
+        scope: ctx ? ctx.scope : "GLOBAL",
+        month: ym,
+        collected_revenue: collected,
+        receivables,
+        pending_costs_count: pendingCount,
+        pending_costs_amount: pendingAmount,
+        data_source: "mysql_live",
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async insertConfirmedBookingLive({ ctx, merged, rawCccd, schedId, bookingCode, transport, seats, hasMedal, medalQty, depositProof, status, conn: sharedConn = null }) {
+    const pool = this._getPool();
+    if (!sharedConn && (!pool || typeof pool.getConnection !== "function")) return null;
+    const { encryptPII, decryptPII } = require("../../utils/crypto.util");
+    const ownsTx = !sharedConn;
+    let conn = sharedConn;
+    try {
+      if (ownsTx) {
+        conn = await pool.getConnection();
+        await conn.beginTransaction();
+      }
+
+      // 1. Lock the tour schedule row with FOR UPDATE inside the SAME transaction
+      const [sRows] = await conn.query(
+        `SELECT ts.id,
+                COALESCE(ts.max_pax, t.max_pax, 20) AS max_pax,
+                COALESCE(ts.booked_pax, 0) AS booked_pax,
+                COALESCE(ts.car_slots, 16) AS car_slots,
+                COALESCE(ts.booked_car_pax, 0) AS booked_car_pax,
+                COALESCE(ts.base_price, t.base_price, 0) AS base_price,
+                COALESCE(ts.combo_price, t.combo_price, 0) AS combo_price,
+                COALESCE(ts.medal_price, t.medal_price, 0) AS medal_price,
+                COALESCE(ts.status, 'scheduled') AS status
+         FROM tour_schedules ts
+         INNER JOIN tours t ON t.id = ts.tour_id
+         WHERE ts.id = ?
+         FOR UPDATE`,
+        [Number(schedId)]
+      );
+      if (!Array.isArray(sRows) || !sRows[0]) {
+        if (ownsTx) await conn.rollback();
+        throw new Error(`NOT_FOUND: Đợt tour #${schedId} không tồn tại.`);
+      }
+      const sched = sRows[0];
+      if (sched.status === "cancelled" || sched.status === "completed") {
+        if (ownsTx) await conn.rollback();
+        throw new Error(`INVALID_STATE: Đợt tour #${schedId} đã ${sched.status === "cancelled" ? "bị hủy" : "hoàn thành"}, không thể nhận thêm khách.`);
+      }
+
+      const maxPax = Number(sched.max_pax || 20);
+      const carSlots = Number(sched.car_slots || 16);
+      const isCombo = transport === "Combo (Có xe đưa đón)";
+      const cccdMasked = rawCccd ? maskCitizenIdForAI(rawCccd) : null;
+      const newCccdHash = hashCitizenId(rawCccd);
+      const normPhone = String(merged.phone || "").replace(/\D/g, "");
+      const normName = stripAccents(String(merged.full_name || "").toLowerCase()).replace(/\s+/g, " ").trim();
+
+      // 2. Under the FOR UPDATE lock, inspect active bookings for capacity & duplicate customer
+      //    Duplicate rule: SAME tour_schedule_id AND ( (normalized phone + normalized full_name) OR full CCCD hash )
+      //    NEVER matches by last 4 digits of CCCD, and ALLOWS 2 different people sharing 1 phone number.
+      const [activeRows] = await conn.query(
+        `SELECT b.id, b.pax, b.special_request, c.phone, c.citizen_id, c.full_name
+         FROM bookings b
+         LEFT JOIN customers c ON c.id = b.customer_id
+         WHERE b.tour_schedule_id = ? AND b.status NOT IN ('cancelled', 'forfeited')`,
+        [Number(schedId)]
+      );
+
+      let sumTotalPax = 0;
+      let sumCarPax = 0;
+      for (const r of activeRows || []) {
+        const p = Number(r.pax || 1);
+        sumTotalPax += p;
+        try {
+          const sp = typeof r.special_request === "string" ? JSON.parse(r.special_request || "{}") : (r.special_request || {});
+          if (sp && sp.transport === "Combo (Có xe đưa đón)") sumCarPax += p;
+        } catch (_) {}
+
+        const existingPhone = String(r.phone || "").replace(/\D/g, "");
+        const existingName = stripAccents(String(r.full_name || "").toLowerCase()).replace(/\s+/g, " ").trim();
+        const samePhoneAndName = Boolean(
+          normPhone &&
+          normPhone !== "0900000000" &&
+          existingPhone &&
+          existingPhone === normPhone &&
+          normName &&
+          existingName &&
+          existingName === normName
+        );
+
+        let sameFullCccdHash = false;
+        if (newCccdHash && r.citizen_id) {
+          const decryptedExisting = decryptPII(String(r.citizen_id));
+          const existingCccdHash = hashCitizenId(decryptedExisting);
+          sameFullCccdHash = isSameCitizenIdHash(existingCccdHash, newCccdHash);
+        }
+
+        if (samePhoneAndName || sameFullCccdHash) {
+          if (ownsTx) await conn.rollback();
+          throw new Error(`DUPLICATE_BOOKING: Khách hàng '${merged.full_name}' đã có đơn đặt chỗ đang hoạt động trên đợt tour #${schedId}.`);
+        }
+      }
+
+      const currentTotalPax = Math.max(sumTotalPax, Number(sched.booked_pax || 0));
+      const currentCarPax = Math.max(sumCarPax, Number(sched.booked_car_pax || 0));
+
+      if (currentTotalPax + seats > maxPax) {
+        if (ownsTx) await conn.rollback();
+        throw new Error(
+          `CAPACITY_EXCEEDED: Đợt tour #${schedId} chỉ còn ${Math.max(0, maxPax - currentTotalPax)}/${maxPax} chỗ đoàn (yêu cầu ${seats} khách).`
+        );
+      }
+      if (isCombo && currentCarPax + seats > carSlots) {
+        if (ownsTx) await conn.rollback();
+        throw new Error(
+          `CAPACITY_EXCEEDED: Đợt tour #${schedId} chỉ còn ${Math.max(0, carSlots - currentCarPax)}/${carSlots} chỗ xe ô tô (yêu cầu ${seats} ghế xe).`
+        );
+      }
+
+      const basePrice = Number(sched.base_price || 0);
+      const comboPrice = Number(sched.combo_price || 0);
+      const medalPrice = Number(sched.medal_price || 0);
+      const unitPrice = isCombo && comboPrice > 0 ? comboPrice : basePrice;
+      const totalAmount = unitPrice * seats + medalPrice * medalQty;
+      const depositAmount = Math.round(totalAmount * 0.5);
+      const paidAmount = status === "deposited" ? depositAmount : 0;
+      const cccdEncrypted = rawCccd ? encryptPII(rawCccd) : null;
+
+      const [custRes] = await conn.query(
+        `INSERT INTO customers (full_name, phone, email, citizen_id, citizen_id_masked, dob, creator_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          merged.full_name,
+          merged.phone || "0900000000",
+          merged.email || null,
+          cccdEncrypted,
+          cccdMasked,
+          merged.dob || null,
+          ctx.user_id || null,
+        ]
+      );
+      const newCustId = Number(custRes.insertId);
+      const specialReq = JSON.stringify({
+        transport,
+        has_medal: hasMedal,
+        medal_quantity: medalQty,
+        medal_engraving: merged.medal_engraving || "",
+        note: "Tạo qua AI Copilot HITL",
+      });
+      const [bkRes] = await conn.query(
+        `INSERT INTO bookings
+         (booking_code, tour_schedule_id, customer_id, creator_id, pax, unit_price, total_amount,
+          deposit_amount, deposit_proof_url, paid_amount, special_request, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          bookingCode,
+          Number(schedId),
+          newCustId,
+          ctx.user_id || null,
+          seats,
+          unitPrice,
+          totalAmount,
+          depositAmount,
+          depositProof,
+          paidAmount,
+          specialReq,
+          status,
+        ]
+      );
+      const newBookingId = Number(bkRes.insertId);
+
+      // Update booked_pax & booked_car_pax atomically under the same FOR UPDATE lock
+      const nextTotalPax = currentTotalPax + seats;
+      const nextCarPax = currentCarPax + (isCombo ? seats : 0);
+      try {
+        await conn.query("UPDATE tour_schedules SET booked_pax = ?, booked_car_pax = ? WHERE id = ?", [nextTotalPax, nextCarPax, Number(schedId)]);
+      } catch (_) {
+        await conn.query("UPDATE tour_schedules SET booked_pax = ? WHERE id = ?", [nextTotalPax, Number(schedId)]);
+      }
+
+      if (ownsTx) await conn.commit();
+      return {
+        booking_id: newBookingId,
+        customer_id: newCustId,
+        unit_price: unitPrice,
+        total_amount: totalAmount,
+        deposit_amount: depositAmount,
+        cccd_masked: cccdMasked,
+        data_source: "mysql_live",
+        single_transaction: !ownsTx,
+      };
+    } catch (err) {
+      if (ownsTx && conn) {
+        try { await conn.rollback(); } catch (_) {}
+      }
+      if (/^(NOT_FOUND|INVALID_STATE|CAPACITY_EXCEEDED|DUPLICATE_BOOKING):/.test(String(err && err.message || ""))) {
+        throw err;
+      }
+      return null;
+    } finally {
+      if (ownsTx && conn && typeof conn.release === "function") conn.release();
+    }
   }
 }
 

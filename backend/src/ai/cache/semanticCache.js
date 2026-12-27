@@ -2,16 +2,19 @@
 
 /**
  * Role-partitioned Semantic Cache with Entity Anti-Collision Guard (Node 18+, pure JS).
- * - Uses Gemini dense embeddings (`cosineSimilarity`) when GEMINI_API_KEY is available.
+ * - Uses active provider dense embeddings (`cosineSimilarity`) when OpenAI/Gemini API key is available
+ *   AND the query passes local-privacy/PII checks (customer/PII/uncertain-name queries NEVER call remote embeddings).
  * - Automatically falls back to pure-JS synonym-canonicalized Jaccard + char n-gram similarity.
  * - Separate starting thresholds:
  *     embedding mode: SEMANTIC_CACHE_THRESHOLD_EMBEDDING (default 0.86)
- *     fallback mode:  SEMANTIC_CACHE_THRESHOLD_FALLBACK  (default 0.55)
+ *     fallback mode:  SEMANTIC_CACHE_THRESHOLD_FALLBACK  (default 0.50)
  *   (calibrated by automated evaluation suite targeting 0 False Positives).
  */
 
 const config = require("../config");
 const geminiClient = require("../llm/geminiClient");
+const openaiClient = require("../llm/openaiClient");
+const { redactPii, assessLocalPrivacyRouting } = require("../agent/piiGuard");
 const { cosineSimilarity } = require("../rag/retriever");
 const { extractEntitySignature, stripAccents } = require("../rag/tokenizerVi");
 
@@ -120,7 +123,33 @@ class SemanticCache {
     }
   }
 
-  async lookup(ctx, query, intentBucket, { hasPii = false, threshold = null, queryEmbedding = null } = {}) {
+  async _embedQueryIfSafe(query, { hasPii = false, intentBucket = "", nonNameTerms = [] } = {}) {
+    if (hasPii || !config.hasLiveLlmKey() || config.isForceFallback()) {
+      return { vec: null, model: null, blocked: false };
+    }
+    const pii = redactPii(query, null, "cache_embed_guard");
+    const gate = assessLocalPrivacyRouting({
+      rawMessage: query,
+      sanitizedMsg: pii.sanitizedText,
+      hasPii: pii.hasPii,
+      intentBucket: intentBucket || (pii.hasPii ? "write_hitl" : "rag_static"),
+      nonNameTerms,
+    });
+    if (gate.forceLocal) {
+      return { vec: null, model: null, blocked: true };
+    }
+    const provider = config.getLlmProvider();
+    const activeModel = config.getActiveEmbeddingModel();
+    const eRes = provider === "openai"
+      ? await openaiClient.embedContent(pii.sanitizedText, activeModel, 10000, { nonNameTerms })
+      : await geminiClient.embedContent(pii.sanitizedText, activeModel, 10000, { nonNameTerms });
+    if (eRes && eRes.ok && Array.isArray(eRes.embedding)) {
+      return { vec: eRes.embedding, model: activeModel, blocked: false };
+    }
+    return { vec: null, model: null, blocked: false };
+  }
+
+  async lookup(ctx, query, intentBucket, { hasPii = false, threshold = null, queryEmbedding = null, nonNameTerms = [] } = {}) {
     if (!isCacheable(ctx, intentBucket, hasPii)) return { hit: false, response: null, similarity: 0, mode: "bypass" };
     this._prune();
 
@@ -129,11 +158,16 @@ class SemanticCache {
     const candidates = this.entries.filter((e) => e.partitionKey === pkey && entitiesCompatible(qEntities, e.entities));
     if (!candidates.length) return { hit: false, response: null, similarity: 0, mode: "miss" };
 
+    const activeEmbedModel = config.getActiveEmbeddingModel();
     let qVec = queryEmbedding;
     let useDense = false;
-    if (!qVec && config.hasGeminiKey() && !config.isForceFallback() && candidates.some((c) => Array.isArray(c.embedding))) {
-      const eRes = await geminiClient.embedContent(query, config.embeddingModel);
-      if (eRes.ok) { qVec = eRes.embedding; useDense = true; }
+    const hasCompatibleDenseCandidate = candidates.some(
+      (c) => Array.isArray(c.embedding) && (!c.embeddingModel || c.embeddingModel === activeEmbedModel)
+    );
+    if (!qVec && hasCompatibleDenseCandidate && config.hasLiveLlmKey() && !config.isForceFallback()) {
+      const emb = await this._embedQueryIfSafe(query, { hasPii, intentBucket, nonNameTerms });
+      if (emb.blocked) return { hit: false, response: null, similarity: 0, mode: "bypass" };
+      if (emb.vec) { qVec = emb.vec; useDense = true; }
     } else if (qVec && candidates.some((c) => Array.isArray(c.embedding))) {
       useDense = true;
     }
@@ -143,7 +177,8 @@ class SemanticCache {
     let bestResp = null;
 
     for (const c of candidates) {
-      const sim = (useDense && Array.isArray(c.embedding))
+      const canCosine = useDense && Array.isArray(c.embedding) && c.embedding.length === qVec.length;
+      const sim = canCosine
         ? Number(cosineSimilarity(qVec, c.embedding).toFixed(4))
         : fallbackSimilarity(query, c.queryText);
       if (sim > bestSim) {
@@ -161,13 +196,16 @@ class SemanticCache {
     };
   }
 
-  async put(ctx, query, intentBucket, responsePayload, { hasPii = false, embedding = null } = {}) {
+  async put(ctx, query, intentBucket, responsePayload, { hasPii = false, embedding = null, nonNameTerms = [] } = {}) {
     if (!isCacheable(ctx, intentBucket, hasPii)) return false;
     this._prune();
     let vec = embedding;
-    if (!vec && config.hasGeminiKey() && !config.isForceFallback()) {
-      const eRes = await geminiClient.embedContent(query, config.embeddingModel);
-      if (eRes.ok) vec = eRes.embedding;
+    let embModel = embedding ? config.getActiveEmbeddingModel() : null;
+    if (!vec && config.hasLiveLlmKey() && !config.isForceFallback()) {
+      const emb = await this._embedQueryIfSafe(query, { hasPii, intentBucket, nonNameTerms });
+      if (emb.blocked) return false;
+      vec = emb.vec;
+      embModel = emb.model;
     }
     this.entries.push({
       partitionKey: buildPartitionKey(ctx, intentBucket),
@@ -175,6 +213,7 @@ class SemanticCache {
       queryText: query,
       entities: extractEntitySignature(query),
       embedding: vec,
+      embeddingModel: embModel,
       response: responsePayload,
       createdAt: Date.now(),
       expiresAt: Date.now() + (TTL_MS_BY_BUCKET[intentBucket] || 300000),

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
-import { Mail, Lock, ArrowRight, Sparkles } from 'lucide-react';
+import { Mail, Lock, ArrowRight } from 'lucide-react';
 import { PublicChatWidget } from '../components/ai/PublicChatWidget';
 import logoImg from '../assets/logo.jpg';
 
@@ -103,16 +103,6 @@ export default function Login() {
             </Button>
           </div>
         </form>
-
-        <div className="mt-4 pt-3 border-t border-[#E2E8E3] text-center">
-          <Link
-            to="/ai-demo"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#166534] hover:underline"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Mở bảng Demo Trợ lý AI (RAG, Agent &amp; Semantic Cache)</span>
-          </Link>
-        </div>
       </div>
 
       <PublicChatWidget />

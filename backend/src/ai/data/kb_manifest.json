@@ -1,14 +1,14 @@
 {
-  "updated_at": "2026-12-26T10:00:52.352Z",
-  "file_count": 14,
-  "chunk_count": 42,
+  "updated_at": "2026-12-27T07:31:57.962Z",
+  "file_count": 24,
+  "chunk_count": 233,
   "access_distribution": {
-    "public": 29,
-    "internal": 10,
+    "public": 84,
+    "internal": 146,
     "management": 3
   },
   "embedding_model": "gemini-embedding-001",
-  "corpus_hash": "fe4dfa0fab27184ef28d8f3fc211eed9911b39c87a7aac72e5b202e5380ba9c2",
+  "corpus_hash": "d1bbfed984d3009b24849688e1bdc714928dc415acac64fe79e2cdaf47ba3b56",
   "embeddings_cache_path": "embeddings_cache.json",
   "embeddings_status": "fallback_no_key",
   "documents": [
@@ -35,6 +35,22 @@
       "access_level": "internal",
       "source_path": "02_sop_operations/02_sop_dieu_phoi_xe_va_hdv.md",
       "chunks": 2
+    },
+    {
+      "doc_id": "SOP-WEATHER-EMERG",
+      "title": "SOP xử lý sự cố thời tiết xấu, bão lũ, hoãn tour và đổi lịch khẩn cấp",
+      "category": "sop",
+      "access_level": "internal",
+      "source_path": "02_sop_operations/03_sop_su_co_thoi_tiet_xau.md",
+      "chunks": 60
+    },
+    {
+      "doc_id": "SOP-CUSTOMER-CARE",
+      "title": "SOP chăm sóc khách hàng trước, trong và sau tour trekking",
+      "category": "sop",
+      "access_level": "internal",
+      "source_path": "02_sop_operations/04_sop_cham_soc_khach_hang.md",
+      "chunks": 76
     },
     {
       "doc_id": "POL-BOOKING-2026",
@@ -69,6 +85,22 @@
       "chunks": 3
     },
     {
+      "doc_id": "ROUTE-BINH-HUONG",
+      "title": "Bình Hương – Wild Escape",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_binh_huong.md",
+      "chunks": 5
+    },
+    {
+      "doc_id": "ROUTE-DA-GIANG",
+      "title": "Đà Giang – Chạm miền Mắt Ngọc",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_da_giang.md",
+      "chunks": 5
+    },
+    {
       "doc_id": "ROUTE-HAMLON",
       "title": "Hồ sơ tuyến trekking Núi Hàm Lợn (1 ngày)",
       "category": "route",
@@ -85,6 +117,30 @@
       "chunks": 3
     },
     {
+      "doc_id": "ROUTE-PU-LUONG-BASIC",
+      "title": "Pù Luông Day Explorer Basic – Tự khám phá trong ngày",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_pu_luong_basic.md",
+      "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-PU-LUONG-PLUS",
+      "title": "Pù Luông Day Explorer Plus – Tự túc 2 ngày 1 đêm",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_pu_luong_plus.md",
+      "chunks": 4
+    },
+    {
+      "doc_id": "ROUTE-PU-LUONG-PREMIUM",
+      "title": "Pù Luông Day Explorer Premium – Trọn gói 2 ngày 1 đêm",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_pu_luong_premium.md",
+      "chunks": 4
+    },
+    {
       "doc_id": "ROUTE-TALIENSON",
       "title": "Hồ sơ tuyến trekking Đỉnh Tả Liên Sơn (3N2Đ)",
       "category": "route",
@@ -99,6 +155,30 @@
       "access_level": "public",
       "source_path": "04_routes_reviews/route_ta_xua.md",
       "chunks": 3
+    },
+    {
+      "doc_id": "ROUTE-THANH-DANG",
+      "title": "Chùa Ba Vàng – Núi Thành Đẳng",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_thanh_dang.md",
+      "chunks": 4
+    },
+    {
+      "doc_id": "ROUTE-YEN-TU-NIGHT",
+      "title": "Yên Tử – Night Trekking & Sunrise",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_yen_tu_night.md",
+      "chunks": 4
+    },
+    {
+      "doc_id": "ROUTE-YENTU-RELAX",
+      "title": "Hồ sơ tour Yên Tử – Thư giãn thân tâm",
+      "category": "route",
+      "access_level": "public",
+      "source_path": "04_routes_reviews/route_yen_tu_relax.md",
+      "chunks": 26
     },
     {
       "doc_id": "FAQ-PUBLIC",

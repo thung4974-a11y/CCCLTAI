@@ -3,14 +3,17 @@
 /**
  * Pure JavaScript Hybrid RAG Retriever (Node 18+, zero native addons).
  * - Strict `access_level` pre-filtering BEFORE ranking.
- * - Uses Gemini embeddings (`gemini-embedding-001`) cached on disk when available.
+ * - Uses active provider embeddings (`text-embedding-3-small` for OpenAI or `gemini-embedding-001` for Gemini)
+ *   cached on disk when available, with mandatory local-privacy/PII check before sending user queries.
  * - Automatically falls back to pure-JS TF-IDF + char n-gram cosine + Okapi BM25 when
- *   no GEMINI_API_KEY is configured or the API fails.
+ *   no API key is configured, query contains customer/PII/uncertain name, or the API fails.
  * - Supports 4 modes for ablation: vector | bm25 | hybrid | hybrid_rerank.
  */
 
 const config = require("../config");
 const geminiClient = require("../llm/geminiClient");
+const openaiClient = require("../llm/openaiClient");
+const { redactPii, assessLocalPrivacyRouting } = require("../agent/piiGuard");
 const { loadKnowledgeBase, loadEmbeddingsCache, saveEmbeddingsCache } = require("./ingest");
 const { stripAccents, tokenizeVi } = require("./tokenizerVi");
 
@@ -57,7 +60,7 @@ function sparseCosine(mapA, mapB) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-const DOMAIN_ANCHOR_RE = /\b(ham lon|ta xua|lao than|ta lien|bach moc|ky quan san|trekking|leo nui|dat coc|hoan huy|huy tour|hoan tien|bo coc|voucher|hoa hong|sale ?[1-5]?|sl[1-5]|hdv|tour|ghep doan|1 minh|mot minh|huy chuong|slot xe|cho xe|tat toan|cccd|sop|giay trekking|giay leo nui|ao mua|bao hiem|do can mang|mang gi|chuan bi|review|danh gia|lich trinh|bang gia|bao gia|thoi tiet|lo trinh|matxanh|touros|\bcoc\b)\b/;
+const DOMAIN_ANCHOR_RE = /\b(ham lon|ta xua|lao than|ta lien|bach moc|ky quan san|pu luong|binh huong|da giang|ho mat ngoc|thanh dang|chua ba vang|yen tu|lang nuong|trekking|leo nui|di nui|dat coc|hoan huy|huy tour|huy|sat gio|hoan tien|bo coc|voucher|hoa hong|sale ?[1-5]?|sl[1-5]|hdv|tour|ghep doan|1 minh|mot minh|huy chuong|slot xe|cho xe|tat toan|cccd|sop|cskh|giay trekking|giay leo nui|ao mua|bao hiem|do can mang|do dac|gear|trang bi|hanh ly|mang gi|chuan bi|review|danh gia|lich trinh|bang gia|bao gia|thoi tiet|lo trinh|matxanh|touros|\bcoc\b)\b/;
 
 function hasTourOsDomainAnchor(query) {
   const s = stripAccents(String(query || "").toLowerCase());
@@ -85,6 +88,79 @@ class HybridRetriever {
     this.denseModel = null;
     this._buildLexicalIndices();
     this._tryLoadCachedEmbeddings();
+    this._kbRouteProfiles = this._extractKbRouteProfiles();
+  }
+
+  _extractKbRouteProfiles() {
+    const byDoc = new Map();
+    for (const c of this.chunks || []) {
+      if (c.category !== "route") continue;
+      if (!byDoc.has(c.doc_id)) {
+        byDoc.set(c.doc_id, {
+          doc_id: c.doc_id,
+          title: c.title || c.doc_id,
+          tags: Array.isArray(c.tags) ? c.tags.slice() : [],
+          access_level: c.access_level || "public",
+        });
+      }
+    }
+    return Array.from(byDoc.values());
+  }
+
+  getKbRouteProfiles() {
+    return this._kbRouteProfiles || [];
+  }
+
+  getKbRouteNonNameTerms() {
+    const out = new Set();
+    const stopGeneric = new Set(["1 ngay", "2n1d", "3n2d", "basic", "plus", "premium", "tu tuc", "tron goi", "trekking", "mua he", "mua lanh"]);
+    for (const p of this.getKbRouteProfiles()) {
+      if (p.title) {
+        out.add(p.title);
+        for (const seg of String(p.title).split(/[–—\-/,()]+/)) {
+          const clean = seg.trim();
+          if (clean.length >= 3) out.add(clean);
+        }
+      }
+      for (const tg of p.tags || []) {
+        const clean = String(tg || "").trim();
+        const fold = stripAccents(clean.toLowerCase());
+        if (clean.length >= 3 && !stopGeneric.has(fold) && !/^thang\s*\d+$/.test(fold)) {
+          out.add(clean);
+        }
+      }
+    }
+    return Array.from(out);
+  }
+
+  hasKbRouteMatch(text) {
+    const fold = stripAccents(String(text || "").toLowerCase()).replace(/\s+/g, " ").trim();
+    if (!fold) return [];
+    const GENERIC_TAGS = new Set([
+      "1 ngay", "2n1d", "3n2d", "basic", "plus", "premium", "tu tuc", "tron goi",
+      "trekking", "leo nui", "mua he", "mua lanh", "homestay", "xe may", "bbq",
+      "hoang hon", "binh minh", "leo dem", "trekking dem", "cap treo", "thu gian",
+      "healing", "massage", "nghi duong", "tam linh", "ban do qr", "cheo sup", "be tre",
+    ]);
+    const matched = [];
+    for (const p of this.getKbRouteProfiles()) {
+      const needles = [];
+      if (p.title) {
+        const cleanTitle = p.title.replace(/^Hồ sơ\s+(?:tuyến|tour)\s+/i, "").trim();
+        for (const seg of cleanTitle.split(/[–—\-,()]+/)) {
+          const nf = stripAccents(seg.toLowerCase()).trim();
+          if (nf.length >= 4 && !GENERIC_TAGS.has(nf)) needles.push(nf);
+        }
+      }
+      for (const tg of p.tags || []) {
+        const nf = stripAccents(String(tg || "").toLowerCase()).trim();
+        if (nf.length >= 4 && !GENERIC_TAGS.has(nf) && !/^thang\s*\d+$/.test(nf)) needles.push(nf);
+      }
+      if (needles.some((n) => fold.includes(n))) {
+        matched.push(p);
+      }
+    }
+    return matched;
   }
 
   _buildLexicalIndices() {
@@ -126,7 +202,8 @@ class HybridRetriever {
   }
 
   _tryLoadCachedEmbeddings() {
-    const cached = loadEmbeddingsCache(this.embeddingsCachePath, config.embeddingModel, this.corpusHash);
+    const activeModel = config.getActiveEmbeddingModel();
+    const cached = loadEmbeddingsCache(this.embeddingsCachePath, activeModel, this.corpusHash);
     if (cached && cached.vectors) {
       const valid = this.chunks.every((c) => Array.isArray(cached.vectors[c.chunk_id]));
       if (valid) {
@@ -136,15 +213,17 @@ class HybridRetriever {
     }
   }
 
-  async ensureGeminiEmbeddings() {
-    if (this.denseVectors && this.denseModel === config.embeddingModel) {
-      return { ok: true, source: "cache", model: this.denseModel, chunkCount: this.chunks.length };
+  async ensureEmbeddings() {
+    const activeModel = config.getActiveEmbeddingModel();
+    const provider = config.getLlmProvider();
+    if (this.denseVectors && this.denseModel === activeModel) {
+      return { ok: true, source: "cache", provider, model: this.denseModel, chunkCount: this.chunks.length };
     }
     this._tryLoadCachedEmbeddings();
-    if (this.denseVectors && this.denseModel === config.embeddingModel) {
-      return { ok: true, source: "cache", model: this.denseModel, chunkCount: this.chunks.length };
+    if (this.denseVectors && this.denseModel === activeModel) {
+      return { ok: true, source: "cache", provider, model: this.denseModel, chunkCount: this.chunks.length };
     }
-    if (!config.hasGeminiKey() || config.isForceFallback()) {
+    if (!config.hasLiveLlmKey() || config.isForceFallback()) {
       return { ok: false, source: "fallback", reason: "missing_api_key" };
     }
 
@@ -153,7 +232,9 @@ class HybridRetriever {
     const batchSize = 20;
     for (let i = 0; i < texts.length; i += batchSize) {
       const slice = texts.slice(i, i + batchSize);
-      const res = await geminiClient.batchEmbedContents(slice, config.embeddingModel);
+      const res = provider === "openai"
+        ? await openaiClient.batchEmbedContents(slice, activeModel, 25000, { allowStaticKb: true })
+        : await geminiClient.batchEmbedContents(slice, activeModel, 25000, { allowStaticKb: true });
       if (!res.ok) {
         return { ok: false, source: "fallback", reason: res.fallbackReason, error: res.error };
       }
@@ -163,18 +244,24 @@ class HybridRetriever {
     }
 
     this.denseVectors = vectorsMap;
-    this.denseModel = config.embeddingModel;
+    this.denseModel = activeModel;
     const savedRes = saveEmbeddingsCache(this.embeddingsCachePath, this.denseModel, this.corpusHash, vectorsMap);
+    const apiTag = provider === "openai" ? "openai_api" : "gemini_api";
     if (savedRes && savedRes.saved === false) {
       return {
         ok: true,
-        source: "gemini_api_memory_only",
+        source: `${apiTag}_memory_only`,
+        provider,
         model: this.denseModel,
         chunkCount: this.chunks.length,
         cache_write_warning: savedRes.warning,
       };
     }
-    return { ok: true, source: "gemini_api_cached", model: this.denseModel, chunkCount: this.chunks.length };
+    return { ok: true, source: `${apiTag}_cached`, provider, model: this.denseModel, chunkCount: this.chunks.length };
+  }
+
+  async ensureGeminiEmbeddings() {
+    return this.ensureEmbeddings();
   }
 
   _bm25Scores(query, candidateIndices, k1 = 1.5, b = 0.75) {
@@ -261,24 +348,45 @@ class HybridRetriever {
 
     const bm25Scores = this._bm25Scores(query, candidates);
 
-    // 2. Dense Gemini embedding vector search when available; otherwise pure-JS fallback
+    // 2. Dense embedding vector search when available & privacy-safe; otherwise pure-JS fallback
     let vecScores;
     let vectorSource = "tfidf_char_fallback";
     let fallbackMode = true;
+    const activeProvider = config.getLlmProvider();
+    const activeEmbedModel = config.getActiveEmbeddingModel();
 
     let qVec = queryEmbedding;
-    if (!qVec && mode !== "bm25" && this.denseVectors && config.hasGeminiKey() && !config.isForceFallback()) {
-      const eRes = await geminiClient.embedContent(query, config.embeddingModel);
-      if (eRes.ok) qVec = eRes.embedding;
+    if (
+      !qVec &&
+      mode !== "bm25" &&
+      this.denseVectors &&
+      this.denseModel === activeEmbedModel &&
+      config.hasLiveLlmKey() &&
+      !config.isForceFallback()
+    ) {
+      const pii = redactPii(query, null, "retriever_embed_guard");
+      const gate = assessLocalPrivacyRouting({
+        rawMessage: query,
+        sanitizedMsg: pii.sanitizedText,
+        hasPii: pii.hasPii,
+        intentBucket: pii.hasPii ? "write_hitl" : "rag_static",
+        nonNameTerms: options.nonNameTerms || [],
+      });
+      if (!gate.forceLocal) {
+        const eRes = activeProvider === "openai"
+          ? await openaiClient.embedContent(pii.sanitizedText, activeEmbedModel, 10000, { nonNameTerms: options.nonNameTerms || [] })
+          : await geminiClient.embedContent(pii.sanitizedText, activeEmbedModel, 10000, { nonNameTerms: options.nonNameTerms || [] });
+        if (eRes.ok) qVec = eRes.embedding;
+      }
     }
 
-    if (qVec && this.denseVectors) {
+    if (qVec && this.denseVectors && (queryEmbedding || this.denseModel === activeEmbedModel)) {
       vecScores = new Map();
       for (const idx of candidates) {
         const dv = this.denseVectors[this.chunks[idx].chunk_id];
         vecScores.set(idx, dv ? cosineSimilarity(qVec, dv) : 0);
       }
-      vectorSource = `gemini:${this.denseModel}`;
+      vectorSource = `${activeProvider}:${this.denseModel}`;
       fallbackMode = false;
     } else {
       vecScores = this._fallbackVectorScores(query, candidates);

@@ -19,7 +19,7 @@
   {"id":"B01","group":"B","role":"guest","query":"Hiện có những tour nào đang mở bán?","expected_tools":["get_available_tours"],"must_include":["đợt tour"]},
   {"id":"B02","group":"B","role":"guest","query":"Cuối tuần này tour Hàm Lợn còn mấy chỗ xe?","expected_tools":["check_car_slots"],"must_include":["4/16"]},
   {"id":"B03","group":"B","role":"nv_sale","query":"Cuối tuần này tour Tà Xùa còn chỗ xe không?","expected_tools":["check_car_slots"],"must_include":["hết chỗ xe"]},
-  {"id":"B04","group":"B","role":"guest","query":"Báo giá tour Hàm Lợn cho 2 người có xe đưa đón kèm huy chương áp mã TREK500K","expected_tools":["calculate_tour_quote"],"must_include":["1.440.000đ","720.000đ"]},
+  {"id":"B04","group":"B","role":"nv_sale","user_id":6,"team_id":1,"query":"Báo giá tour Hàm Lợn cho 2 người có xe đưa đón kèm huy chương áp mã TREK500K","expected_tools":["calculate_tour_quote"],"must_include":["1.440.000đ","720.000đ"]},
   {"id":"B05","group":"B","role":"guest","query":"Báo giá tour Lảo Thẩn cho 1 người tự túc không huy chương","expected_tools":["calculate_tour_quote"],"must_include":["2.100.000đ","1.050.000đ"]},
   {"id":"B06","group":"B","role":"nv_sale","user_id":6,"query":"Tháng này còn thiếu bao nhiêu để đạt Sale 4?","expected_tools":["get_my_commission_progress"],"must_include":["600.000đ","1"]},
   {"id":"B07","group":"B","role":"guest","query":"Dự báo thời tiết Tà Xùa cuối tuần này thế nào?","expected_tools":["get_weather_forecast"],"must_include":["°C"]},
