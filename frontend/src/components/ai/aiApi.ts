@@ -42,8 +42,11 @@ export interface MapPoint {
 
 export interface MapData {
   type: 'route' | string;
+  routing_mode?: 'driving' | 'straight_line' | string;
   title: string;
   distance_km: number;
+  duration_minutes?: number | null;
+  duration_label?: string | null;
   distance_label: string;
   source: string;
   attribution: string;

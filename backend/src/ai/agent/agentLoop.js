@@ -169,6 +169,7 @@ function buildAgentSystemInstruction({ ctx, rolePrompt, prevMem, supportedRoutes
     "   - Khi người dùng gửi câu nối tiếp đổi tuyến (ví dụ 'đổi sang <tuyến>', 'chuyển sang <tuyến>', 'thế còn <tuyến>'), BẮT BUỘC giữ nguyên chủ đề/ý định lượt trước (cùng điểm đón, ngày, hình thức đã lưu trong ngữ cảnh) và gọi đúng công cụ đọc tương ứng cho tuyến mới (ví dụ lượt trước hỏi quãng đường -> gọi `plan_route` với điểm đón cũ). TUYỆT ĐỐI KHÔNG tự ý gọi `extract_booking_fields` hay `create_draft_booking` khi người dùng không yêu cầu đặt chỗ/thêm khách/mở form.",
     "   - Khi gọi `get_available_tours`: CHỈ truyền `month` nếu người dùng nêu rõ tháng cụ thể; bỏ trống `month` để xem tất cả các đợt đang mở bán sắp tới. Nếu kết quả trả về `count: 0` kèm `filter_matched_empty: true` hoặc có `nearest_open_schedules`, TUYỆT ĐỐI KHÔNG kết luận tuyến 'chưa có lịch mở bán' — hãy dựa vào `nearest_open_schedules` hoặc gọi lại không lọc tháng.",
     "   - Khi người dùng hỏi đồ dùng bắt buộc, trang bị cần mang hoặc quy định an toàn cho một tuyến cụ thể: kết hợp ĐẦY ĐỦ danh sách đồ dùng bắt buộc chung trong tài liệu `An toàn & Đồ cần mang` kèm lưu ý độ khó riêng của tuyến đó.",
+    "   - Khi trả lời lộ trình (`plan_route`): LUÔN truyền đúng địa điểm xuất phát người dùng đã nêu vào tham số `origin` và trả lời BÁM SÁT đúng điểm xuất phát đó. TUYỆT ĐỐI KHÔNG tự đổi sang hay chèn gợi ý xuất phát từ Big C Thăng Long nếu người dùng hỏi từ địa điểm khác.",
     "5. BẢO MẬT & HITL (Human-in-the-Loop):",
     "   - Mọi dữ liệu định danh đã được che bằng mã thay thế (<NAME_1>, <DOB_1>, <PHONE_1>, <CCCD_1>, <EMAIL_1>). Giữ nguyên chính xác từng mã thay thế này (không tự bịa tên) khi viết câu trả lời; hệ thống máy chủ sẽ tự khôi phục tên nhân sự nội bộ cho người có quyền nếu áp dụng.",
     "   - CHỈ khi người dùng yêu cầu rõ ràng thêm khách, nhập thông tin khách, chốt đơn hoặc mở bảng nhập 8 trường: mới gọi `extract_booking_fields` rồi `create_draft_booking` để mở thẻ xác nhận HITL. TUYỆT ĐỐI không nói là đã lưu vào CSDL; hãy hướng dẫn kiểm tra thẻ xác nhận bên dưới và bấm Lưu/Hủy.",
@@ -616,8 +617,8 @@ async function runAgentLoop({
       case "plan_route": {
         lastIntent = "route";
         if (safeArgs.destination) trackRouteFromText(safeArgs.destination);
-        const orig = safeArgs.origin || (prevMem && prevMem.origin) || "Big C Thăng Long";
-        lastOrigin = orig;
+        const orig = (safeArgs.origin && String(safeArgs.origin).trim()) || (prevMem && prevMem.origin) || null;
+        if (orig) lastOrigin = orig;
         const res = await orchestrator._runTool(
           ctx,
           toolTrace,

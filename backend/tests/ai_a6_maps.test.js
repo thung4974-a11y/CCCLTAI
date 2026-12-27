@@ -19,6 +19,7 @@ const path = require("path");
 process.env.ALLOW_DB_MISSING_FOR_UNIT_TEST = "true";
 
 const config = require("../src/ai/config");
+const { isGeocodeCandidateRelevant } = require("../src/ai/agent/tools");
 const { resolveUserContext } = require("../src/ai/agent/rbac");
 const { _internal } = require("../src/ai/ai.controller");
 const app = require("../app");
@@ -58,18 +59,64 @@ async function main() {
     console.log(`  ✓ PASS [1/5]: Toàn bộ ${locData.locations.length} điểm trekking & ${locData.pickup_points.length} điểm đón hợp lệ trong phạm vi Việt Nam`);
   }
 
-  // 2. plan_route returns Haversine straight-line label + Google Maps link + map_data
+  // 2. plan_route returns real driving road route (OSRM) + graceful Haversine fallback when offline
   {
     const guest = resolveUserContext({ role: "guest" });
-    const rt = await _internal.toolbox.plan_route(guest, { origin: "Big C Thăng Long", destination: "Hàm Lợn" });
-    assert.ok(rt.distance_label.includes("ước tính đường chim bay"));
-    assert.ok(rt.google_maps_url.startsWith("https://www.google.com/maps/dir/?api=1&origin="));
+    // 2A: Offline fallback -> Haversine straight-line for known pickup, AND origin_not_found (NEVER Big C) for unknown origin
+    process.env.ROUTE_API_MODE = "offline";
+    _internal.toolbox._routeCache.clear();
+    _internal.toolbox._geocodeCache.clear();
+    const rtOffline = await _internal.toolbox.plan_route(guest, { origin: "Big C Thăng Long", destination: "Hàm Lợn" });
+    assert.strictEqual(rtOffline.routing_mode, "straight_line");
+    assert.ok(rtOffline.distance_label.includes("ước tính đường chim bay"));
+    assert.ok(rtOffline.google_maps_url.startsWith("https://www.google.com/maps/dir/?api=1&origin="));
+    assert.ok(rtOffline.map_data && rtOffline.map_data.type === "route");
+    assert.strictEqual(rtOffline.map_data.points.length, 2);
+    assert.strictEqual(rtOffline.map_data.polyline.length, 2);
+    assert.ok(rtOffline.map_data.attribution.includes("OpenStreetMap contributors"));
+    assert.strictEqual(rtOffline.map_data.public_safe, true);
+    assert.strictEqual(rtOffline.recommended_pickup_points, undefined, "Không tự gắn recommended_pickup_points khi user đã nêu origin");
+
+    const rtUnknownOffline = await _internal.toolbox.plan_route(guest, { origin: "Địa điểm không có tọa độ XYZ999", destination: "Tà Xùa" });
+    assert.strictEqual(rtUnknownOffline.available, false);
+    assert.strictEqual(rtUnknownOffline.status, "origin_not_found", "Không được tự rơi về Big C Thăng Long khi không tìm thấy tọa độ điểm xuất phát");
+    assert.ok(!JSON.stringify(rtUnknownOffline).includes("Big C"), "Không được nhắc Big C khi từ chối origin không rõ");
+
+    // 2A-2: Relevance filter MUST reject scattered-word false match (Đại học Thủy Lợi != Đại học Văn Lang bus_stop in HCMC)
+    assert.strictEqual(
+      isGeocodeCandidateRelevant(
+        "đại học thủy lợi",
+        "Trường Đại học Văn Lang",
+        "Trường Đại học Văn Lang, Đặng Thùy Trâm, Phường Bình Lợi Trung, TP.HCM",
+        "bus_stop"
+      ),
+      false,
+      "Phải loại bỏ kết quả ghép từ rời rạc khác trường (ĐH Văn Lang / bus_stop)"
+    );
+    assert.strictEqual(
+      isGeocodeCandidateRelevant(
+        "đại học thủy lợi",
+        "Trường Đại học Thủy lợi",
+        "Trường Đại học Thủy lợi, 175 Phố Tây Sơn, Hà Nội",
+        "university"
+      ),
+      true,
+      "Phải chấp nhận đúng Trường Đại học Thủy lợi"
+    );
+
+    // 2B: Real driving route (OSRM live or fallback if no internet)
+    delete process.env.ROUTE_API_MODE;
+    _internal.toolbox._routeCache.clear();
+    const rt = await _internal.toolbox.plan_route(guest, { origin: "Big C Thăng Long", destination: "Tà Xùa" });
     assert.ok(rt.map_data && rt.map_data.type === "route");
-    assert.strictEqual(rt.map_data.points.length, 2);
-    assert.strictEqual(rt.map_data.polyline.length, 2);
-    assert.strictEqual(rt.map_data.attribution, "© OpenStreetMap contributors");
-    assert.strictEqual(rt.map_data.public_safe, true);
-    console.log(`  ✓ PASS [2/5]: plan_route trả "${rt.distance_label}" + Google Maps link + map_data chuẩn`);
+    assert.ok(rt.map_data.polyline.length >= 2);
+    if (rt.routing_mode === "driving") {
+      assert.ok(rt.distance_km > rt.straight_line_km, "Quãng đường bộ thực tế phải lớn hơn đường chim bay");
+      assert.ok(rt.distance_label.includes("đường bộ"), `Kỳ vọng nhãn đường bộ, nhận: ${rt.distance_label}`);
+      assert.ok(rt.duration_minutes > 0 && rt.duration_label);
+      assert.ok(rt.map_data.polyline.length > 2, "Lộ trình OSRM phải có đường gấp khúc thực tế (>2 điểm)");
+    }
+    console.log(`  ✓ PASS [2/5]: plan_route trả "${rt.distance_label}" (${rt.routing_mode}, ${rt.map_data.polyline.length} điểm polyline) + fallback offline chuẩn`);
   }
 
   // 3. SSE & non-stream JSON both emit map_data + 4. CSP header verification
@@ -96,10 +143,20 @@ async function main() {
       console.log("  ✓ PASS [3/5]: Cả non-stream JSON và SSE stream đều phát map_data chính xác");
 
       const csp = String(jsonResp.headers["content-security-policy"] || "");
-      assert.ok(csp.includes("img-src") && csp.includes("https://tile.openstreetmap.org"), `CSP img-src thiếu tile.openstreetmap.org: ${csp}`);
+      assert.ok(
+        csp.includes("img-src") && csp.includes("https://tile.openstreetmap.org") && csp.includes("https://server.arcgisonline.com"),
+        `CSP img-src phải cho phép cả tile.openstreetmap.org và server.arcgisonline.com: ${csp}`
+      );
+      assert.ok(!csp.includes("cartocdn"), "CSP không còn dùng cartocdn");
       const scriptSrcMatch = csp.match(/script-src\s+([^;]+)/i);
       assert.ok(scriptSrcMatch && scriptSrcMatch[1].trim() === "'self'", `CSP script-src phải giữ nguyên 'self', nhận được: ${scriptSrcMatch && scriptSrcMatch[1]}`);
-      console.log(`  ✓ PASS [4/5]: CSP hợp lệ — script-src 'self', img-src chỉ nới thêm https://tile.openstreetmap.org`);
+      const indexResp = await httpReq(port, "GET", "/login", { Accept: "text/html" });
+      assert.strictEqual(indexResp.statusCode, 200);
+      assert.ok(
+        String(indexResp.headers["cache-control"] || "").includes("no-store"),
+        `index.html phải có Cache-Control: no-store để không kẹt frontend cũ, nhận: ${indexResp.headers["cache-control"]}`
+      );
+      console.log(`  ✓ PASS [4/5]: CSP hợp lệ (OSM & Esri, bỏ CARTO) + index.html no-store cache`);
     } finally {
       server.close();
     }
@@ -111,7 +168,8 @@ async function main() {
       path.resolve(__dirname, "../../frontend/src/components/ai/MapCard.tsx"),
       "utf8"
     );
-    assert.ok(!/(unpkg\.com|cdnjs\.cloudflare\.com|jsdelivr\.net)/i.test(mapCardSrc), "MapCard không được dùng CDN!");
+    assert.ok(!/(unpkg\.com|cdnjs\.cloudflare\.com|jsdelivr\.net|cartocdn\.com)/i.test(mapCardSrc), "MapCard không được dùng CDN hay CARTO!");
+    assert.ok(mapCardSrc.includes("tile.openstreetmap.org") && mapCardSrc.includes("server.arcgisonline.com"));
     assert.ok(mapCardSrc.includes("leaflet/dist/images/marker-icon.png"));
     assert.ok(mapCardSrc.includes("OpenStreetMap contributors"));
     assert.ok(mapCardSrc.includes("tileerror"));

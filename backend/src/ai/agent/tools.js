@@ -279,7 +279,7 @@ function fetchHttpsJsonOnce(urlStr, timeoutMs = 8000) {
     };
     let req;
     try {
-      req = https.get(urlStr, { timeout: timeoutMs }, (res) => {
+      req = https.get(urlStr, { timeout: timeoutMs, headers: { "User-Agent": "TourOS/2.0" } }, (res) => {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
@@ -380,6 +380,225 @@ async function fetchOpenMeteoForecast(loc, targetDate, options = {}) {
     if (!res.retryable || attempt >= maxRetries) break;
   }
   return { ok: false, errorReason: lastErr.errorReason, statusCode: lastErr.statusCode };
+}
+
+function formatDrivingDurationVi(totalMinutes) {
+  const mins = Math.max(1, Math.round(Number(totalMinutes || 0)));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m} phút`;
+  if (m === 0) return `${h} giờ`;
+  return `${h} giờ ${m} phút`;
+}
+
+const LOW_TRUST_GEOCODE_TYPES = new Set([
+  "bus_stop", "platform", "stop_position", "atm", "bench", "waste_basket",
+  "toilets", "vending_machine", "post_box", "milestone", "crossing", "traffic_signals",
+]);
+
+function extractGeocodeCorePhrase(rawQuery) {
+  let s = stripAccents(String(rawQuery || "").toLowerCase())
+    .replace(/[,.;:()\-–—/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  s = s.replace(/\b(?:viet\s*nam)\b/g, "").replace(/\s+/g, " ").trim();
+  const stripped = s
+    .replace(/^(?:cong\s+|truong\s+dai\s+hoc\s+|dai\s+hoc\s+|hoc\s+vien\s+|truong\s+|ben\s+xe\s+|san\s+bay\s+(?:quoc\s+te\s+)?|nha\s+ga\s+|ga\s+|quan\s+|huyen\s+|thi\s+xa\s+|thanh\s+pho\s+|tp\s+|tinh\s+|phuong\s+|xa\s+|khu\s+do\s+thi\s+|cho\s+|benh\s+vien\s+|cong\s+vien\s+|chua\s+|den\s+|nga\s+tu\s+|cau\s+)/i, "")
+    .trim();
+  return stripped.length >= 2 ? stripped : s;
+}
+
+/**
+ * Strictly validates that a geocoding candidate actually matches the user's requested place
+ * (prevents Nominatim/Photon from matching scattered words across an unrelated address in another city,
+ * e.g. "đại học thủy lợi" -> "Trường Đại học Văn Lang, Đặng Thùy Trâm, Phường Bình Lợi Trung, TP.HCM").
+ */
+function isGeocodeCandidateRelevant(rawQuery, primaryName, fullDisplayName, osmTypeOrValue) {
+  const typ = String(osmTypeOrValue || "").toLowerCase();
+  if (LOW_TRUST_GEOCODE_TYPES.has(typ)) return false;
+
+  const core = extractGeocodeCorePhrase(rawQuery);
+  if (!core || core.length < 2) return false;
+
+  const pNorm = stripAccents(String(primaryName || "").toLowerCase()).replace(/[,.;:()\-–—/]+/g, " ").replace(/\s+/g, " ").trim();
+  const fNorm = stripAccents(String(fullDisplayName || "").toLowerCase()).replace(/[,.;:()\-–—/]+/g, " ").replace(/\s+/g, " ").trim();
+  const firstSeg = stripAccents(String(fullDisplayName || "").split(",")[0].toLowerCase()).replace(/[,.;:()\-–—/]+/g, " ").replace(/\s+/g, " ").trim();
+  const nameHaystack = `${pNorm} | ${firstSeg}`;
+
+  // 1. Exact contiguous match of the distinctive core phrase in primary name / first segment
+  if (nameHaystack.includes(core)) return true;
+
+  // 2. If user appended a city/province (e.g. "bách khoa hà nội", "thủy lợi hà nội"),
+  //    require the facility core without the city tail to match contiguously in primary name
+  //    AND the city tail to match in the full address!
+  const cityTailM = core.match(/^(.+?)\s+(ha\s+noi|hai\s+phong|da\s+nang|ho\s+chi\s+minh|tp\s+hcm|bac\s+ninh|hai\s+duong|hung\s+yen|thai\s+nguyen|quang\s+ninh|lao\s+cai|son\s+la|lai\s+chau|hoa\s+binh|ninh\s+binh|thanh\s+hoa|vinh\s+phuc|bac\s+giang|nam\s+dinh|thai\s+binh)$/);
+  if (cityTailM) {
+    const placePart = cityTailM[1].trim();
+    const cityPart = cityTailM[2].trim();
+    if (placePart.length >= 2 && nameHaystack.includes(placePart) && fNorm.includes(cityPart)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function scoreGeocodeCandidate(cls, typ, importance = 0, lat = 21.0285, lng = 105.8542) {
+  const c = String(cls || "").toLowerCase();
+  const t = String(typ || "").toLowerCase();
+  let score = Number(importance || 0);
+  if (["boundary", "place", "aeroway", "railway"].includes(c)) score += 0.65;
+  if (c === "amenity" && ["university", "college", "school", "bus_station", "hospital", "townhall"].includes(t)) score += 0.75;
+  if (c === "building" && ["university", "commercial", "train_station", "transportation"].includes(t)) score += 0.45;
+  // Gentle proximity bias toward Northern Vietnam trekking hub (Hanoi) when two identically named places exist
+  const dHanoi = Math.hypot(Number(lat) - 21.0285, Number(lng) - 105.8542);
+  if (dHanoi < 4.5) score += 0.25;
+  return score;
+}
+
+async function geocodeVietnamPlace(rawQuery, options = {}) {
+  if (String(process.env.ROUTE_API_MODE || "").trim().toLowerCase() === "offline" || options.offlineOnly) {
+    return { ok: false, errorReason: "offline_mode" };
+  }
+  const clean = String(rawQuery || "").trim();
+  if (!clean) return { ok: false, errorReason: "empty_query" };
+  const timeoutMs = options.timeoutMs !== undefined ? options.timeoutMs : (config.geocodeTimeoutMs || 5000);
+
+  // 1. Primary: Photon (Komoot OpenStreetMap Search Engine — strong Vietnamese POI matching + Hanoi bias, zero API key)
+  const photonBase = String(config.photonGeocodeBaseUrl || "https://photon.komoot.io/api").replace(/\?.*$/, "");
+  const photonParams = new URLSearchParams({
+    q: clean,
+    limit: "6",
+    lat: "21.0285",
+    lon: "105.8542",
+  });
+  const phRes = await fetchHttpsJsonOnce(`${photonBase}?${photonParams.toString()}`, timeoutMs);
+  if (phRes.ok && phRes.data && Array.isArray(phRes.data.features) && phRes.data.features.length > 0) {
+    const valid = [];
+    for (const feat of phRes.data.features) {
+      const props = (feat && feat.properties) || {};
+      const coords = feat && feat.geometry && Array.isArray(feat.geometry.coordinates) ? feat.geometry.coordinates : null;
+      if (!coords || coords.length < 2) continue;
+      if (props.countrycode && String(props.countrycode).toUpperCase() !== "VN") continue;
+      const lngNum = Number(coords[0]);
+      const latNum = Number(coords[1]);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || latNum < 8 || latNum > 24 || lngNum < 102 || lngNum > 110) continue;
+
+      const primaryName = String(props.name || "").trim();
+      const addrParts = [props.name, props.housenumber && props.street ? `${props.housenumber} ${props.street}` : props.street, props.district, props.city || props.state].filter(Boolean);
+      const displayName = Array.from(new Set(addrParts.map((x) => String(x).trim()))).join(", ");
+      const osmKey = props.osm_key || "";
+      const osmVal = props.osm_value || props.type || "";
+      if (!isGeocodeCandidateRelevant(clean, primaryName, displayName, osmVal)) continue;
+
+      valid.push({
+        latNum,
+        lngNum,
+        displayName: displayName || primaryName || clean,
+        _rank: scoreGeocodeCandidate(osmKey, osmVal, 0.3, latNum, lngNum),
+      });
+    }
+    valid.sort((a, b) => b._rank - a._rank);
+    if (valid.length > 0) {
+      const best = valid[0];
+      return {
+        ok: true,
+        id: `geo_${crypto.createHash("md5").update(clean.toLowerCase()).digest("hex").slice(0, 8)}`,
+        name: clean,
+        resolved_display_name: best.displayName,
+        lat: Number(best.latNum.toFixed(5)),
+        lng: Number(best.lngNum.toFixed(5)),
+        coord_verified: true,
+        coord_note: `Tọa độ tra cứu từ OpenStreetMap Photon (${best.displayName}).`,
+      };
+    }
+  }
+
+  // 2. Secondary fallback: Nominatim (with the SAME strict name-relevance & non-bus_stop filter)
+  const nomBase = String(config.geocodeApiBaseUrl || "https://nominatim.openstreetmap.org/search").replace(/\?.*$/, "");
+  const tryQueries = [clean];
+  if (!/vi[eệ]t\s*nam/i.test(clean)) tryQueries.push(`${clean}, Việt Nam`);
+
+  for (const qStr of tryQueries) {
+    const params = new URLSearchParams({
+      q: qStr,
+      format: "json",
+      limit: "5",
+      countrycodes: "vn",
+      "accept-language": "vi",
+    });
+    const res = await fetchHttpsJsonOnce(`${nomBase}?${params.toString()}`, timeoutMs);
+    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
+      const valid = [];
+      for (const it of res.data) {
+        const latNum = Number(it.lat);
+        const lngNum = Number(it.lon);
+        if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || latNum < 8 || latNum > 24 || lngNum < 102 || lngNum > 110) continue;
+        const primaryName = String(it.name || "").trim();
+        const fullDisplay = String(it.display_name || clean);
+        if (!isGeocodeCandidateRelevant(clean, primaryName, fullDisplay, it.type)) continue;
+        const shortName = fullDisplay.split(",").slice(0, 3).join(",").trim();
+        valid.push({
+          latNum,
+          lngNum,
+          displayName: shortName || primaryName || clean,
+          _rank: scoreGeocodeCandidate(it.class, it.type, it.importance, latNum, lngNum),
+        });
+      }
+      valid.sort((a, b) => b._rank - a._rank);
+      if (valid.length > 0) {
+        const best = valid[0];
+        return {
+          ok: true,
+          id: `geo_${crypto.createHash("md5").update(clean.toLowerCase()).digest("hex").slice(0, 8)}`,
+          name: clean,
+          resolved_display_name: best.displayName,
+          lat: Number(best.latNum.toFixed(5)),
+          lng: Number(best.lngNum.toFixed(5)),
+          coord_verified: true,
+          coord_note: `Tọa độ tra cứu từ OpenStreetMap Nominatim (${best.displayName}).`,
+        };
+      }
+    }
+  }
+  return { ok: false, errorReason: "not_found" };
+}
+
+async function fetchOsrmDrivingRoute(orig, dest, options = {}) {
+  if (String(process.env.ROUTE_API_MODE || "").trim().toLowerCase() === "offline" || options.offlineOnly) {
+    return { ok: false, errorReason: "offline_mode" };
+  }
+  const timeoutMs = options.timeoutMs !== undefined ? options.timeoutMs : (config.routeTimeoutMs || 6000);
+  const baseUrl = String(config.routeApiBaseUrl || "https://router.project-osrm.org/route/v1/driving").replace(/\/$/, "");
+  const coords = `${Number(orig.lng)},${Number(orig.lat)};${Number(dest.lng)},${Number(dest.lat)}`;
+  const url = `${baseUrl}/${coords}?overview=simplified&geometries=geojson`;
+
+  let lastErr = { errorReason: "unknown" };
+  for (let attempt = 0; attempt <= 1; attempt++) {
+    const res = await fetchHttpsJsonOnce(url, timeoutMs);
+    if (res.ok && res.data && res.data.code === "Ok" && Array.isArray(res.data.routes) && res.data.routes[0]) {
+      const r = res.data.routes[0];
+      const distKm = Number((Number(r.distance || 0) / 1000).toFixed(1));
+      const durMins = Math.max(1, Math.round(Number(r.duration || 0) / 60));
+      const rawCoords = r.geometry && Array.isArray(r.geometry.coordinates) ? r.geometry.coordinates : [];
+      const polyline = rawCoords
+        .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+        .map((pt) => [Number(pt[1]), Number(pt[0])]); // GeoJSON [lng, lat] -> Leaflet [lat, lng]
+      if (distKm > 0 && polyline.length >= 2) {
+        return {
+          ok: true,
+          distance_km: distKm,
+          duration_minutes: durMins,
+          duration_label: formatDrivingDurationVi(durMins),
+          polyline,
+        };
+      }
+      return { ok: false, errorReason: "invalid_route_geometry" };
+    }
+    lastErr = res;
+    if (!res.retryable || attempt >= 1) break;
+  }
+  return { ok: false, errorReason: lastErr.errorReason || "route_unavailable" };
 }
 
 const VALID_RISK_LEVELS = ["read", "reversible", "confirm"];
@@ -495,11 +714,11 @@ const TOOL_DECLARATIONS = [
   {
     name: "plan_route",
     risk_level: "read",
-    description: "Tính quãng đường di chuyển, thời gian đi xe và điểm đón gợi ý tới cung trekking.",
+    description: "Tính quãng đường bộ thực tế, thời gian lái xe và vẽ bản đồ từ đúng điểm xuất phát người dùng hỏi tới tuyến trekking.",
     parameters: {
       type: "OBJECT",
       properties: {
-        origin: { type: "STRING", description: "Điểm đón xuất phát tại Hà Nội." },
+        origin: { type: "STRING", description: "Đúng địa điểm xuất phát người dùng nêu trong câu hỏi (vd: Đại học Thăng Long, Sân bay Nội Bài, Bắc Ninh, Hải Phòng, Nhà hát Lớn...). CHỈ để trống nếu người dùng không nêu điểm xuất phát." },
         destination: { type: "STRING", description: "Tuyến trekking đích." },
       },
       required: ["destination"],
@@ -588,6 +807,7 @@ class TourOSToolbox {
     for (const r of store.commissionRanks) this.rankMap[r.code] = r;
     this._weatherCache = new Map();
     this._routeCache = new Map();
+    this._geocodeCache = new Map();
     this.notifier = new TelegramNotifier(store);
   }
 
@@ -663,12 +883,25 @@ class TourOSToolbox {
       : [];
   }
 
-  resolvePickup(text) {
-    const s = stripAccents(String(text || "").toLowerCase());
+  matchKnownPickup(text) {
+    const s = stripAccents(String(text || "").toLowerCase()).replace(/\s+/g, " ").trim();
+    if (!s) return null;
     for (const p of this.store.locationsData.pickup_points) {
-      if (p.aliases.some((a) => s.includes(stripAccents(a.toLowerCase())))) return p;
+      const pNameFold = stripAccents(String(p.name || "").toLowerCase());
+      if (s === pNameFold) return p;
+      for (const a of p.aliases || []) {
+        const af = stripAccents(String(a || "").toLowerCase()).trim();
+        if (!af) continue;
+        // Avoid district-level alias ("cau giay", "hoan kiem") hijacking a specific school/building/address
+        if (["cau giay", "hoan kiem"].includes(af) && s !== af && s !== `quan ${af}`) continue;
+        if (s.includes(af)) return p;
+      }
     }
-    return this.store.locationsData.pickup_points[0];
+    return null;
+  }
+
+  resolvePickup(text) {
+    return this.matchKnownPickup(text) || this.store.locationsData.pickup_points[0];
   }
 
   _joinScheduleWithTour(sched) {
@@ -1950,8 +2183,8 @@ class TourOSToolbox {
     return result;
   }
 
-  // ── P1 #9: plan_route (A6: Haversine straight-line + map_data + Google Maps link) ─
-  async plan_route(ctx, { destination, origin = "Big C Thăng Long" }) {
+  // ── P1 #9: plan_route (A6: Real origin geocoding + OSRM driving road route + map_data) ─
+  async plan_route(ctx, { destination, origin = null }) {
     this._checkPerm(ctx, "plan_route");
     const dest = destination ? this.resolveLocation(destination) : null;
     if (!dest) {
@@ -1966,7 +2199,53 @@ class TourOSToolbox {
           : `Bạn muốn xem lộ trình đi tới tuyến trekking nào? Hiện TourOS có 5 tuyến: ${supported.join(", ")}.`,
       };
     }
-    const orig = this.resolvePickup(origin);
+
+    const rawOrigin = origin && String(origin).trim() ? String(origin).trim() : null;
+    const userSpecifiedOrigin = Boolean(rawOrigin);
+    const now = Date.now();
+    let orig = null;
+
+    if (userSpecifiedOrigin) {
+      orig = this.matchKnownPickup(rawOrigin);
+      if (!orig) {
+        const gKey = stripAccents(rawOrigin.toLowerCase()).replace(/\s+/g, " ");
+        const gCached = this._geocodeCache.get(gKey);
+        if (gCached && gCached.exp > now) {
+          orig = gCached.data;
+        } else {
+          const geo = await geocodeVietnamPlace(rawOrigin);
+          if (geo.ok) {
+            orig = geo;
+            this._geocodeCache.set(gKey, { exp: now + (config.geocodeCacheTtlMs || 86400000), data: orig });
+          } else {
+            const gmapsFallbackUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${rawOrigin}, Việt Nam`)}&destination=${encodeURIComponent(`${dest.lat},${dest.lng}`)}`;
+            return {
+              available: false,
+              status: "origin_not_found",
+              requested_origin: rawOrigin,
+              destination: dest.canonical_name,
+              google_maps_url: gmapsFallbackUrl,
+              message: `Chưa xác định được tọa độ chính xác cho điểm xuất phát "${rawOrigin}" nên chưa tính được quãng đường tự động (không tự đổi sang điểm đón khác). Bạn có thể nêu rõ quận/huyện/tỉnh hoặc mở trực tiếp Google Maps để xem lộ trình thực tế.`,
+            };
+          }
+        }
+      }
+    } else {
+      orig = {
+        id: "hanoi_center",
+        name: "Trung tâm Hà Nội",
+        lat: 21.0285,
+        lng: 105.8542,
+        coord_verified: true,
+        coord_note: "Tọa độ mặc định trung tâm Hà Nội (câu hỏi chưa nêu điểm xuất phát cụ thể).",
+      };
+    }
+
+    const cacheKey = `${orig.id}:${Number(orig.lat).toFixed(4)},${Number(orig.lng).toFixed(4)}->${dest.location_id}`;
+    const cached = this._routeCache.get(cacheKey);
+    if (cached && cached.exp > now) {
+      return { ...cached.data, api_cache_hit: true };
+    }
 
     const R = 6371;
     const toRad = (deg) => (deg * Math.PI) / 180;
@@ -1976,19 +2255,40 @@ class TourOSToolbox {
     const straightLineKm = Number((R * 2 * Math.asin(Math.sqrt(a))).toFixed(1));
     const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${orig.lat},${orig.lng}`)}&destination=${encodeURIComponent(`${dest.lat},${dest.lng}`)}`;
 
+    const liveRoute = await fetchOsrmDrivingRoute(orig, dest);
+    const isDriving = Boolean(liveRoute && liveRoute.ok);
+    const distanceKm = isDriving ? liveRoute.distance_km : straightLineKm;
+    const durationMinutes = isDriving ? liveRoute.duration_minutes : null;
+    const durationLabel = isDriving ? liveRoute.duration_label : null;
+    const distanceLabel = isDriving
+      ? `${distanceKm} km đường bộ (~${durationLabel})`
+      : `${straightLineKm} km (ước tính đường chim bay)`;
+    const sourceLabel = isDriving
+      ? "OSRM (lộ trình đường bộ OpenStreetMap)"
+      : "Haversine (ước tính đường chim bay)";
+    const polyline = isDriving
+      ? liveRoute.polyline
+      : [
+          [Number(orig.lat), Number(orig.lng)],
+          [Number(dest.lat), Number(dest.lng)],
+        ];
+
     const mapData = {
       type: "route",
+      routing_mode: isDriving ? "driving" : "straight_line",
       title: `${orig.name} → ${dest.canonical_name}`,
-      distance_km: straightLineKm,
-      distance_label: `${straightLineKm} km (ước tính đường chim bay)`,
-      source: "Haversine (ước tính đường chim bay)",
+      distance_km: distanceKm,
+      duration_minutes: durationMinutes,
+      duration_label: durationLabel,
+      distance_label: distanceLabel,
+      source: sourceLabel,
       attribution: "© OpenStreetMap contributors",
       google_maps_url: googleMapsUrl,
       public_safe: true,
       points: [
         {
           id: orig.id,
-          label: orig.name,
+          label: orig.resolved_display_name ? `${orig.name} (${orig.resolved_display_name})` : orig.name,
           role: "origin",
           lat: Number(orig.lat),
           lng: Number(orig.lng),
@@ -2006,28 +2306,37 @@ class TourOSToolbox {
           note: dest.coord_note || null,
         },
       ],
-      polyline: [
-        [Number(orig.lat), Number(orig.lng)],
-        [Number(dest.lat), Number(dest.lng)],
-      ],
+      polyline,
     };
 
-    return {
+    const result = {
       origin: orig.name,
+      origin_resolved_address: orig.resolved_display_name || null,
+      origin_assumed_default: !userSpecifiedOrigin,
       destination: dest.canonical_name,
-      distance_km: straightLineKm,
+      routing_mode: isDriving ? "driving" : "straight_line",
+      distance_km: distanceKm,
+      duration_minutes: durationMinutes,
+      duration_label: durationLabel,
       straight_line_km: straightLineKm,
       distance_label: mapData.distance_label,
-      distance_note: "Khoảng cách đường chim bay (Haversine) chỉ mang tính tham khảo; vui lòng mở Google Maps để xem lộ trình đường bộ thực tế.",
+      distance_note: isDriving
+        ? "Quãng đường và thời gian lái xe đường bộ theo dữ liệu đường giao thông OpenStreetMap (OSRM). Xe khách/đèo núi thực tế có thể mất thêm thời gian so với ô tô con."
+        : "Dịch vụ lộ trình đường bộ tạm gián đoạn — đang hiển thị khoảng cách đường chim bay (Haversine) mang tính tham khảo; vui lòng mở Google Maps để xem lộ trình đường bộ thực tế.",
       trail_distance_km: dest.trail_distance_km,
       estimated_trek_hours: dest.estimated_trek_hours,
       elevation_m: dest.elevation_m,
       google_maps_url: googleMapsUrl,
       source: mapData.source,
-      recommended_pickup_points: this.store.locationsData.pickup_points.slice(0, 2).map((p) => p.name),
+      ...(userSpecifiedOrigin ? {} : { recommended_pickup_points: this.store.locationsData.pickup_points.slice(0, 2).map((p) => p.name) }),
       map_data: mapData,
       api_cache_hit: false,
     };
+
+    if (isDriving) {
+      this._routeCache.set(cacheKey, { exp: now + (config.routeCacheTtlMs || 30 * 60 * 1000), data: result });
+    }
+    return result;
   }
 
   // ── P2 #10: get_tour_manifest_masked ─────────────────────────────────────
@@ -2145,5 +2454,6 @@ module.exports = {
   parseWeatherDateRequest,
   classifyWeatherRisk,
   fetchOpenMeteoForecast,
+  isGeocodeCandidateRelevant,
   WEATHER_ATTRIBUTION,
 };

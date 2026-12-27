@@ -231,6 +231,8 @@ const NON_PERSON_TERMS_FOLDED = new Set([
   "big c", "big c thang long", "thang long", "nha hat lon", "nha hat lon ha noi", "hoan kiem",
   "my dinh", "ben xe my dinh", "dai hoc quoc gia", "xuan thuy",
   "hai phong", "cat ba", "dao cat ba", "da nang", "da lat", "phu quoc", "nha trang", "quy nhon",
+  "bac ninh", "hai duong", "hung yen", "vinh phuc", "thai nguyen", "quang ninh", "ninh binh", "thanh hoa", "nam dinh", "thai binh", "hoa binh", "bac giang", "phu tho", "ha nam",
+  "noi bai", "san bay noi bai", "ha dong", "long bien", "dong da", "ba dinh", "cau giay", "hoang mai", "thanh xuan", "hai ba trung", "tay ho", "giap bat", "nuoc ngam", "bach khoa",
   "sapa", "sa pa", "fansipan", "moc chau", "tam dao", "ba vi", "pu luong", "nui chua chan", "chua chan",
   "open meteo", "google maps", "telegram", "zalo", "combo", "tu tuc", "voucher", "huy chuong",
   "sale", "sale leader", "leader", "founder", "hdv", "admin", "operations",
@@ -312,9 +314,13 @@ function getOrCreateDobToken(state, rawDob) {
   return token;
 }
 
+const GEO_OR_FACILITY_PREFIX_RE =
+  /^(?:dai hoc|hoc vien|truong|san bay|ben xe|nha ga|ga |cau |nga tu|quan |huyen |thi xa|thanh pho|tinh |phuong |xa |khu do thi|cho |benh vien|cong vien|chua |den |ho |song |nui |dinh |dao |thac |hang |ban )\b/;
+
 function isExcludedNonPerson(candidate, extraExcludedSet) {
   const norm = stripAccents(String(candidate || "").toLowerCase()).replace(/\s+/g, " ").trim();
   if (!norm || norm.length < 2) return true;
+  if (GEO_OR_FACILITY_PREFIX_RE.test(norm)) return true;
   if (NON_PERSON_TERMS_FOLDED.has(norm) || (extraExcludedSet && extraExcludedSet.has(norm))) return true;
   // Also exclude if candidate contains any multi-word place/route term
   for (const term of NON_PERSON_TERMS_FOLDED) {

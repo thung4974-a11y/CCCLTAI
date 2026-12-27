@@ -94,6 +94,17 @@ const BARE_PRICE_QUERY_RE = /^(?:cho\s+(?:hoi|xem)\s+)?(?:bang\s+)?gia(?:\s+tour
 const WEEKEND_BROWSE_RE =
   /\b(?:di nui|leo nui|trekking|di dau)\b.{0,20}\b(?:cuoi tuan|t7|thu 7|cn|chu nhat)\b|\b(?:cuoi tuan|t7|thu 7|cn|chu nhat)\b.{0,20}\b(?:di nui|leo nui|trekking|di dau)\b/;
 
+function extractRouteOriginFromMessage(rawMessage) {
+  const raw = String(rawMessage || "").trim();
+  if (!raw) return null;
+  const m = raw.match(/\b(?:xuất\s*phát\s*từ|xuat\s*phat\s*tu|bắt\s*đầu\s*từ|bat\s*dau\s*tu|đi\s*từ|di\s*tu|từ|tu)\s+([^?!.,;\n]{2,60}?)\s+(?:đến|den|tới|toi|đi|di|lên|len|ra|về|ve)\b/i);
+  if (m && m[1]) {
+    const cleaned = m[1].trim().replace(/^(?:khu\s*vực|chỗ|cho)\s+/i, "").trim();
+    if (cleaned.length >= 2) return cleaned;
+  }
+  return null;
+}
+
 function isWeatherQuery(msgFold) {
   if (!WEATHER_INTENT_RE.test(msgFold)) return false;
   if (POLICY_HOWTO_RE.test(msgFold)) return false;
@@ -1146,22 +1157,33 @@ class AgentOrchestrator {
           }
         } else {
           const tname = locObj.canonical_name;
-          let orig = null;
-          if (msgFold.includes("nha hat lon")) orig = "Nhà hát Lớn";
-          else if (msgFold.includes("my dinh")) orig = "Mỹ Đình";
-          else if (msgFold.includes("dhqg") || msgFold.includes("dai hoc quoc gia")) orig = "Đại học Quốc gia";
-          else if (msgFold.includes("big c")) orig = "Big C Thăng Long";
-          const finalOrig = orig || inheritedOrigin || "Big C Thăng Long";
-          resolvedOriginForMem = finalOrig;
+          let orig = extractRouteOriginFromMessage(message);
+          if (!orig) {
+            if (msgFold.includes("nha hat lon")) orig = "Nhà hát Lớn";
+            else if (msgFold.includes("my dinh")) orig = "Mỹ Đình";
+            else if (msgFold.includes("dhqg") || msgFold.includes("dai hoc quoc gia")) orig = "Đại học Quốc gia";
+            else if (msgFold.includes("big c") || msgFold.includes("bigc")) orig = "Big C Thăng Long";
+          }
+          const finalOrig = orig || inheritedOrigin || null;
+          if (finalOrig) resolvedOriginForMem = finalOrig;
           const rt = await this._runTool(ctx, toolTrace, "plan_route", { origin: finalOrig, destination: tname }, () =>
             this.toolbox.plan_route(ctx, { destination: tname, origin: finalOrig })
           );
-          if (rt && rt.map_data) mapData = rt.map_data;
-          answerParts.push(
-            `**Lộ trình ${rt.origin} → ${rt.destination}:** khoảng **${rt.distance_km} km** (**ước tính đường chim bay** — Haversine, không gọi dịch vụ định tuyến công cộng).\n` +
-            `- Quãng đường leo: **${rt.trail_distance_km} km** (~${rt.estimated_trek_hours} giờ trekking, đỉnh cao ${rt.elevation_m}m).\n` +
-            `- Chỉ đường thực tế: [Mở Google Maps](${rt.google_maps_url})`
-          );
+          if (rt && rt.available === false) {
+            answerParts.push(
+              `${rt.message}${rt.google_maps_url ? `\n- Mở trực tiếp trên Google Maps: [Xem lộ trình trên Google Maps](${rt.google_maps_url})` : ""}`
+            );
+          } else {
+            if (rt && rt.map_data) mapData = rt.map_data;
+            const distSummary = rt.routing_mode === "driving"
+              ? `**Lộ trình đường bộ ${rt.origin} → ${rt.destination}:** khoảng **${rt.distance_km} km**, thời gian lái xe ước tính **~${rt.duration_label}** (theo đường giao thông OpenStreetMap/OSRM; xe khách đi đèo núi thực tế có thể lâu hơn).`
+              : `**Lộ trình ${rt.origin} → ${rt.destination}:** khoảng **${rt.distance_km} km** (**ước tính đường chim bay** — Haversine, dịch vụ lộ trình đường bộ tạm không khả dụng).`;
+            answerParts.push(
+              `${distSummary}\n` +
+              `- Quãng đường leo: **${rt.trail_distance_km} km** (~${rt.estimated_trek_hours} giờ trekking, đỉnh cao ${rt.elevation_m}m).\n` +
+              `- Chỉ đường thực tế: [Mở Google Maps](${rt.google_maps_url})`
+            );
+          }
           evidenceParts.push(JSON.stringify(rt));
         }
       }

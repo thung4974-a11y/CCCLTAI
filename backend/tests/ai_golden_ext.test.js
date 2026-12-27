@@ -97,7 +97,10 @@ async function main() {
       } else if (["EXT04", "EXT05", "EXT06"].includes(q.id)) {
         const out = await orch.run(ctx, q.query, { useCache: true, enableLiveLlm: false, recordMetrics: false });
         assert.ok(out.map_data && out.map_data.google_maps_url.includes("google.com/maps/dir/?api=1"));
-        assert.ok(out.answer.includes("ước tính đường chim bay"));
+        assert.ok(
+          out.answer.includes("đường bộ") || out.answer.includes("ước tính đường chim bay"),
+          `EXT route phải nêu rõ quãng đường bộ hoặc ước tính đường chim bay, nhận: ${out.answer}`
+        );
       } else if (q.id === "EXT07") {
         const out = await orch.run(ctx, q.query, { useCache: false, enableLiveLlm: false, recordMetrics: false });
         assert.ok(out.hitl_draft && out.hitl_draft.action_type === "send_notification");

@@ -210,7 +210,7 @@ app.use(
         scriptSrc: ["'self'"], // Strictly self — NO unsafe-inline, NO unsafe-eval, NO CDN
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
         fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
-        imgSrc: ["'self'", "data:", "blob:", "https://tile.openstreetmap.org"], // Only OSM tiles added for A6 MapCard
+        imgSrc: ["'self'", "data:", "blob:", "https://tile.openstreetmap.org", "https://server.arcgisonline.com"], // OSM & Esri map tiles for A6 MapCard
         connectSrc: ["'self'"],
         objectSrc: ["'none'"],
         frameAncestors: ["'self'"],
@@ -421,11 +421,25 @@ app.use("/api/ai", aiRoutes);
 // ── 7. FRONTEND STATIC SERVING & SPA FALLBACK ──────────────────────────────
 const publicDir = path.join(__dirname, "public");
 if (fs.existsSync(publicDir)) {
-  app.use(express.static(publicDir));
+  const setNoCacheIndexHeaders = (res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+  };
+  app.use(
+    express.static(publicDir, {
+      setHeaders: (res, filePath) => {
+        if (path.basename(filePath).toLowerCase() === "index.html") {
+          setNoCacheIndexHeaders(res);
+        }
+      },
+    })
+  );
   app.get("*", (req, res, next) => {
     if (req.path.startsWith("/api") || req.path.startsWith("/uploads")) {
       return next();
     }
+    setNoCacheIndexHeaders(res);
     res.sendFile(path.join(publicDir, "index.html"));
   });
 }

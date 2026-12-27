@@ -130,6 +130,15 @@ const config = {
   weatherMaxRetries: Number(process.env.WEATHER_MAX_RETRIES || 1),
   weatherCacheTtlMs: Number(process.env.WEATHER_CACHE_TTL_MS || 30 * 60 * 1000), // 30 minutes
   weatherMaxForecastDays: 7,
+
+  // A6: OSRM real driving route & Photon/Nominatim geocoding configuration (OpenStreetMap, no API key needed)
+  routeApiBaseUrl: String(process.env.ROUTE_API_BASE_URL || "https://router.project-osrm.org/route/v1/driving").trim().replace(/\/$/, ""),
+  routeTimeoutMs: Number(process.env.ROUTE_TIMEOUT_MS || 6000),
+  routeCacheTtlMs: Number(process.env.ROUTE_CACHE_TTL_MS || 30 * 60 * 1000), // 30 minutes
+  photonGeocodeBaseUrl: String(process.env.PHOTON_GEOCODE_URL || "https://photon.komoot.io/api").trim().replace(/\/$/, ""),
+  geocodeApiBaseUrl: String(process.env.GEOCODE_API_BASE_URL || "https://nominatim.openstreetmap.org/search").trim(),
+  geocodeTimeoutMs: Number(process.env.GEOCODE_TIMEOUT_MS || 5000),
+  geocodeCacheTtlMs: Number(process.env.GEOCODE_CACHE_TTL_MS || 24 * 60 * 60 * 1000), // 24 hours
   // Operational risk thresholds — TEAM CONVENTION (not official meteorological standard)
   weatherRiskThresholds: {
     warningRainMm: Number(process.env.WEATHER_WARN_RAIN_MM || 25),

@@ -43,17 +43,45 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
     });
     mapRef.current = map;
 
-    let errorCount = 0;
-    const tileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      subdomains: 'abcd',
+    let osmErrors = 0;
+    let esriErrors = 0;
+    let switchedToEsri = false;
+    let disposed = false;
+
+    const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      attribution: '&copy; OpenStreetMap contributors',
     });
-    tileLayer.on('tileerror', () => {
-      errorCount += 1;
-      if (errorCount >= 2) setTileFailed(true);
+
+    const esriLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18,
+      attribution: 'Tiles &copy; Esri &mdash; OpenStreetMap contributors',
     });
-    tileLayer.addTo(map);
+
+    esriLayer.on('tileerror', () => {
+      if (disposed) return;
+      esriErrors += 1;
+      if (esriErrors >= 3) {
+        disposed = true;
+        try { map.remove(); } catch (_) {}
+        mapRef.current = null;
+        setTileFailed(true);
+      }
+    });
+
+    osmLayer.on('tileerror', () => {
+      if (disposed || switchedToEsri) return;
+      osmErrors += 1;
+      if (osmErrors >= 2) {
+        switchedToEsri = true;
+        try {
+          map.removeLayer(osmLayer);
+          esriLayer.addTo(map);
+        } catch (_) {}
+      }
+    });
+
+    osmLayer.addTo(map);
 
     const latLngs: L.LatLngExpression[] = [];
     for (const pt of mapData.points) {
@@ -65,27 +93,39 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
       marker.bindPopup(`<strong>${badge}</strong><br/>${pt.label}`);
     }
 
+    const isDrivingPolyline =
+      mapData.routing_mode === 'driving' || (Array.isArray(mapData.polyline) && mapData.polyline.length > 2);
+
     if (mapData.polyline && mapData.polyline.length >= 2) {
-      L.polyline(mapData.polyline, {
-        color: '#166534',
-        weight: 3,
-        dashArray: '6 6',
-      }).addTo(map);
+      L.polyline(
+        mapData.polyline,
+        isDrivingPolyline
+          ? { color: '#166534', weight: 4, opacity: 0.9 }
+          : { color: '#166534', weight: 3, dashArray: '6 6', opacity: 0.85 }
+      ).addTo(map);
     }
 
-    if (latLngs.length >= 2) {
+    if (mapData.polyline && mapData.polyline.length >= 2) {
+      map.fitBounds(L.latLngBounds(mapData.polyline), { padding: [26, 26] });
+    } else if (latLngs.length >= 2) {
       map.fitBounds(L.latLngBounds(latLngs), { padding: [26, 26] });
     } else if (latLngs.length === 1) {
       map.setView(latLngs[0], 11);
     }
 
-    setTimeout(() => {
-      try { map.invalidateSize(); } catch (_) {}
-    }, 100);
+    const timer = setTimeout(() => {
+      if (!disposed) {
+        try { map.invalidateSize(); } catch (_) {}
+      }
+    }, 120);
 
     return () => {
-      map.remove();
-      mapRef.current = null;
+      disposed = true;
+      clearTimeout(timer);
+      if (mapRef.current) {
+        try { mapRef.current.remove(); } catch (_) {}
+        mapRef.current = null;
+      }
     };
   }, [mapData]);
 
@@ -136,7 +176,7 @@ export const MapCard: React.FC<Props> = ({ mapData }) => {
 
         <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[10px] text-slate-500">
-            {mapData.source} · {mapData.attribution || '© OpenStreetMap contributors © CARTO'}
+            {mapData.source} · {mapData.attribution || '© OpenStreetMap contributors'}
           </span>
           {mapData.google_maps_url && (
             <a
