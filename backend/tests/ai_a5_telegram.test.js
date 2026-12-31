@@ -61,7 +61,7 @@ async function main() {
   console.log("   TOUR OS AI - A5 TELEGRAM NOTIFICATIONS (13TH TOOL) TEST SUITE  ");
   console.log("==================================================================");
 
-  assert.strictEqual(TOOL_DECLARATIONS.length, 13);
+  assert.strictEqual(TOOL_DECLARATIONS.length, 15);
   assert.strictEqual(TOOL_RISK_LEVELS.send_team_notification, "confirm");
   assert.strictEqual(escapeTelegramHtml("<b>A & B</b>"), "&lt;b&gt;A &amp; B&lt;/b&gt;");
 

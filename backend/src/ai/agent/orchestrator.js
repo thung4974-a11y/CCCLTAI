@@ -524,7 +524,11 @@ class AgentOrchestrator {
     }
 
     // 2.1. Tour CRUD RBAC Guard & Direct ID Code Lookup (T001 / NV001)
-    const isTourWriteRequest = /\b(them tour|tao tour|sua tour|doi tour|cap nhat tour|xoa tour|huy tour)\b/.test(msgFold) && !POLICY_HOWTO_RE.test(msgFold);
+    const isCancelPolicyQuery = /\b(hoan tien|hoan huy|voucher|chinh sach|quy dinh|mat coc|bao luu|truoc\s*\d+\s*ngay|duoi\s*\d+\s*(?:gio|h)|thoi tiet|bat kha khang)\b/.test(msgFold);
+    const isTourWriteRequest =
+      /\b(them tour|tao tour|sua tour|doi tour|cap nhat tour|xoa tour)\b/.test(msgFold) &&
+      !POLICY_HOWTO_RE.test(msgFold) &&
+      !isCancelPolicyQuery;
     if (isTourWriteRequest && ctx.role !== "founder") {
       const totalMs = Math.max(1, Date.now() - tStart);
       return {

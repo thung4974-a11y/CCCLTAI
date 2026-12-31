@@ -96,7 +96,7 @@ async function runTests() {
       "plan_route",
       "send_team_notification",
     ];
-    assert.strictEqual(TOOL_DECLARATIONS.length, 13, `Kỳ vọng 13 công cụ, thực tế ${TOOL_DECLARATIONS.length}`);
+    assert.strictEqual(TOOL_DECLARATIONS.length, 15, `Kỳ vọng 15 công cụ, thực tế ${TOOL_DECLARATIONS.length}`);
     const actualNames = TOOL_DECLARATIONS.map((t) => t.name);
     for (const name of expectedTools) {
       assert.ok(actualNames.includes(name), `Thiếu công cụ: ${name}`);

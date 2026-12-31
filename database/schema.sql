@@ -26,6 +26,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 
 CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  employee_code VARCHAR(24) NULL UNIQUE,
   full_name VARCHAR(120) NOT NULL,
   email VARCHAR(190) NOT NULL UNIQUE,
   phone VARCHAR(30),
@@ -69,6 +70,7 @@ CREATE TABLE team_members (
 -- 3. TOURS (DANH MỤC TOUR)
 CREATE TABLE tours (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(24) NULL UNIQUE,
   name VARCHAR(180) NOT NULL,
   type ENUM('fixed', 'custom') DEFAULT 'fixed',
   location VARCHAR(180) NOT NULL,
