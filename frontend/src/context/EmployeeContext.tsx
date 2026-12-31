@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { employeesApi } from '../lib/api';
+import { useRealtimeRefresh } from '../lib/realtimeSync';
 
 export interface Employee {
   id: number;
+  employee_code?: string;
   name: string;
   av: string;
   cccd: string;
@@ -153,6 +155,10 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
   useEffect(() => {
     fetchEmployees();
   }, []);
+
+  useRealtimeRefresh(['employees'], () => {
+    fetchEmployees();
+  });
 
   useEffect(() => {
     localStorage.setItem('touros_proposals_data_v3', JSON.stringify(proposals));

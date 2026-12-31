@@ -21,9 +21,9 @@ export const ROLE_BADGE: Record<Role, string> = {
 const PERMISSIONS: Record<string, Role[]> = {
  "dashboard:view_all": ["founder", "lead_sale", "lead_hdv", "operations"],
  "tours:read": ["founder", "lead_sale", "lead_hdv", "nv_sale", "nv_hdv", "operations"],
- "tours:create": ["founder", "lead_sale", "lead_hdv", "operations"],
- "tours:update": ["founder", "lead_sale", "lead_hdv", "operations"],
- "tours:delete": ["founder", "operations"],
+ "tours:create": ["founder"],
+ "tours:update": ["founder"],
+ "tours:delete": ["founder"],
  "tour_staff:manage": ["founder", "lead_sale", "lead_hdv", "operations"],
  "customers:read": ["founder", "lead_sale", "lead_hdv", "nv_sale", "operations"],
  "customers:create": ["founder", "lead_sale", "nv_sale", "operations"],

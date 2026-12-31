@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, X, Send } from 'lucide-react';
+import { Sparkles, X, Send, Square, RotateCcw, AlertTriangle, Loader2 } from 'lucide-react';
 import {
   streamAiChat,
+  MAX_PROMPT_CHARS,
   type CitationItem,
   type ToolTraceItem,
   type HitlDraft,
@@ -33,54 +34,138 @@ interface Props {
   userId?: number | null;
   teamId?: number | null;
   roleLabel?: string;
+  demoMode?: boolean;
 }
+
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  search_knowledge_base: 'Đang tra cứu kho tri thức...',
+  get_available_tours: 'Đang kiểm tra lịch khởi hành...',
+  check_car_slots: 'Đang kiểm tra ghế xe đưa đón...',
+  calculate_tour_quote: 'Đang tính toán báo giá...',
+  get_weather_forecast: 'Đang lấy dự báo thời tiết...',
+  plan_route: 'Đang tính lộ trình & bản đồ...',
+  lookup_by_code: 'Đang tra cứu theo mã ID...',
+  manage_tour_draft: 'Đang chuẩn bị thẻ xác nhận Tour...',
+  get_finance_summary: 'Đang tổng hợp số liệu tài chính...',
+  get_tour_manifest_masked: 'Đang tải danh sách đoàn...',
+  suggest_hdv_assignment: 'Đang tìm HDV trống lịch...',
+};
 
 const SUGGESTIONS_BY_ROLE: Record<string, string[]> = {
   nv_sale: [
+    'T001',
     'Tháng này còn thiếu bao nhiêu để đạt Sale 4?',
     'Cuối tuần này tour Hàm Lợn còn mấy chỗ xe?',
-    'Chốt giúp anh Nguyễn Minh Tuấn, cccd 001099000088, sinh 14/05/1999, sdt 0900 111 088, email tuannm@demo.touros.local đi Hàm Lợn cuối tuần, có xe đưa đón, khắc huy chương MINH TUAN, đã ck cọc 50%',
   ],
   founder: [
+    'T001',
     'Tổng hợp tài chính toàn công ty tháng này',
     'Gợi ý HDV trống lịch cho đợt sắp tới',
-    'Quy chuẩn tính doanh thu Phương án C là gì?',
   ],
   lead_sale: [
+    'T001',
     'Tổng hợp tài chính đội nhóm tháng này',
-    'Quy chế hoa hồng 10 bậc của Sale Leader 1?',
     'Cuối tuần này tour Hàm Lợn còn mấy chỗ xe?',
   ],
   nv_hdv: [
+    'T001',
     'Cho xem danh sách khách đợt 1 (che CCCD)',
-    'Đồ cần mang khi đi trekking trời mưa?',
     'Dự báo thời tiết Tà Xùa cuối tuần này?',
   ],
   operations: [
+    'T001',
     'Gợi ý HDV trống lịch cho đợt sắp tới',
     'Cuối tuần này tour Tà Xùa còn chỗ xe không?',
-    'Tổng hợp tài chính toàn công ty tháng này',
   ],
 };
 
-export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabel }) => {
+export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabel, demoMode = false }) => {
+  const storageKey = `touros_copilot_msgs_${role}_${userId || 'anon'}`;
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [activeStatus, setActiveStatus] = useState<string>('');
+  const [rateLimitBanner, setRateLimitBanner] = useState<string | null>(null);
+  const [rateLimitUntil, setRateLimitUntil] = useState<number>(0);
+  const [cooldownSec, setCooldownSec] = useState<number>(0);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(storageKey);
+      return saved ? (JSON.parse(saved) as ChatMessage[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [activeCit, setActiveCit] = useState<CitationItem | null>(null);
   const sessionIdRef = useRef<string>(`cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
+  const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(messages.slice(-40)));
+    } catch {}
+  }, [messages, storageKey]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, open]);
+  }, [messages, open, activeStatus]);
+
+  useEffect(() => {
+    if (!rateLimitUntil) {
+      setCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((rateLimitUntil - Date.now()) / 1000));
+      setCooldownSec(left);
+      if (left <= 0) {
+        setRateLimitUntil(0);
+        setRateLimitBanner(null);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [rateLimitUntil]);
+
+  const charCount = input.length;
+  const isOverLimit = charCount > MAX_PROMPT_CHARS;
+  const isNearLimit = charCount >= Math.floor(MAX_PROMPT_CHARS * 0.85) && !isOverLimit;
+  const isRateLimited = cooldownSec > 0;
+
+  const stopGeneration = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setActiveStatus('');
+  };
+
+  const clearChat = () => {
+    stopGeneration();
+    setMessages([]);
+    sessionIdRef.current = `cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {}
+  };
 
   const sendMessage = async (text: string) => {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || isRateLimited) return;
+    if (clean.length > MAX_PROMPT_CHARS) {
+      setRateLimitBanner(
+        `Bạn đã nhập vượt quá giới hạn ${MAX_PROMPT_CHARS.toLocaleString('vi-VN')} ký tự (hiện tại: ${clean.length.toLocaleString('vi-VN')} ký tự). Vui lòng rút gọn nội dung.`
+      );
+      return;
+    }
+    setRateLimitBanner(null);
     setInput('');
     setBusy(true);
+    setActiveStatus('Đang phân tích câu hỏi...');
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: clean };
     const assistantId = `a_${Date.now()}`;
@@ -99,6 +184,9 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
       {
         onCacheInfo: (info) =>
           setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, cacheInfo: info } : m))),
+        onToolStart: (step) => {
+          setActiveStatus(TOOL_STATUS_LABELS[step.tool] || `Đang chạy công cụ ${step.tool}...`);
+        },
         onToolResult: (step) =>
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, tools: [...(m.tools || []), step] } : m))
@@ -107,10 +195,12 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, citations: [...(m.citations || []), cit] } : m))
           ),
-        onToken: (delta) =>
+        onToken: (delta) => {
+          setActiveStatus('');
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + delta } : m))
-          ),
+          );
+        },
         onMapData: (mapData) =>
           setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, mapData } : m))),
         onHitlDraft: (draft) =>
@@ -128,18 +218,30 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
                 : m
             )
           ),
-        onError: (err) =>
+        onError: (err) => {
+          if (err.code === 'RATE_LIMITED' || err.code === '429') {
+            const retrySec = Math.max(5, Number(err.retry_after_sec || 60));
+            setRateLimitUntil(Date.now() + retrySec * 1000);
+            setRateLimitBanner(err.message || 'Bạn đã đạt giới hạn gửi yêu cầu. Hệ thống tạm ngừng nhận câu hỏi.');
+          } else if (err.code === 'PROMPT_TOO_LONG') {
+            setRateLimitBanner(err.message);
+          }
           setMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId ? { ...m, text: `Lỗi: ${err.message}` } : m
+              m.id === assistantId ? { ...m, text: err.message || 'Đã xảy ra lỗi khi gọi AI.' } : m
             )
-          ),
-      }
+          );
+        },
+      },
+      { signal: controller.signal, demoMode }
     );
+    abortRef.current = null;
     setBusy(false);
+    setActiveStatus('');
   };
 
   const suggestions = SUGGESTIONS_BY_ROLE[role] || SUGGESTIONS_BY_ROLE.nv_sale;
+  const formatCooldown = (sec: number) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
   return (
     <>
@@ -155,18 +257,29 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
       )}
 
       {open && (
-        <div className="fixed inset-y-0 right-0 z-[70] w-full sm:w-[420px] bg-white border-l border-[#E2E8E3] shadow-2xl flex flex-col">
+        <div className="fixed inset-y-0 right-0 z-[70] w-full sm:w-[430px] bg-white border-l border-[#E2E8E3] shadow-2xl flex flex-col">
           <div className="px-4 py-3 bg-[#166534] text-white flex items-center justify-between">
             <div>
               <div className="flex items-center gap-1.5 font-semibold text-sm">
                 <Sparkles className="w-4 h-4" />
                 <span>TourOS AI Copilot</span>
               </div>
-              <div className="text-[11px] text-emerald-100">Vai trò: {roleLabel || role}</div>
+              <div className="text-[11px] text-emerald-100">Vai trò: {roleLabel || role} · Gõ mã T001 / NV001 để tra nhanh</div>
             </div>
-            <button onClick={() => setOpen(false)} className="p-1 rounded hover:bg-white/15">
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              {messages.length > 0 && (
+                <button
+                  onClick={clearChat}
+                  className="p-1.5 rounded hover:bg-white/15 text-emerald-100 hover:text-white"
+                  title="Cuộc trò chuyện mới"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
+              <button onClick={() => setOpen(false)} className="p-1 rounded hover:bg-white/15">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-[#F7FAF7]">
@@ -199,7 +312,10 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
                   ) : m.text ? (
                     <MarkdownMessage content={m.text} />
                   ) : (
-                    <span>{busy ? 'Đang suy nghĩ...' : ''}</span>
+                    <span className="inline-flex items-center gap-1.5 text-slate-500">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#166534]" />
+                      {activeStatus || 'Đang xử lý...'}
+                    </span>
                   )}
 
                   {m.role === 'assistant' && m.mapData && (
@@ -207,7 +323,7 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
                   )}
 
                   {m.role === 'assistant' && m.hitlDraft && (
-                    <BookingDraftActionCard draft={m.hitlDraft} role={role} userId={userId} />
+                    <BookingDraftActionCard draft={m.hitlDraft} role={role} userId={userId} demoMode={demoMode} />
                   )}
 
                   {m.role === 'assistant' && (
@@ -227,26 +343,85 @@ export const CopilotSidebar: React.FC<Props> = ({ role, userId, teamId, roleLabe
             <div ref={endRef} />
           </div>
 
+          {(rateLimitBanner || isOverLimit) && (
+            <div className="px-3 py-2 bg-red-50 border-t border-red-200 text-[11px] text-red-700 flex items-start gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+              <div className="flex-1">
+                {isOverLimit
+                  ? `Bạn đã nhập vượt quá giới hạn ${MAX_PROMPT_CHARS.toLocaleString('vi-VN')} ký tự (${charCount.toLocaleString('vi-VN')}/${MAX_PROMPT_CHARS.toLocaleString('vi-VN')}). Vui lòng rút gọn nội dung.`
+                  : rateLimitBanner}
+                {isRateLimited && (
+                  <span className="ml-1.5 font-mono font-bold text-red-800">
+                    (Mở lại sau {formatCooldown(cooldownSec)})
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendMessage(input);
             }}
-            className="p-2.5 bg-white border-t border-[#E2E8E3] flex items-center gap-2"
+            className="p-2.5 bg-white border-t border-[#E2E8E3] space-y-1.5"
           >
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Hỏi quy chế, slot xe, hoặc dán tin nhắn khách..."
-              className="flex-1 text-xs px-3 py-2 rounded-lg border border-[#CBD5E1] focus:outline-none focus:border-[#166534]"
-            />
-            <button
-              type="submit"
-              disabled={busy || !input.trim()}
-              className="p-2 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-            </button>
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={1}
+                value={input}
+                disabled={isRateLimited}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (!isOverLimit && !isRateLimited && !busy) sendMessage(input);
+                  }
+                }}
+                placeholder={
+                  isRateLimited
+                    ? `Đã chạm giới hạn — mở lại sau ${formatCooldown(cooldownSec)}...`
+                    : 'Hỏi quy chế, gõ mã T001 / NV001, hoặc dán tin nhắn khách...'
+                }
+                className={`flex-1 text-xs px-3 py-2 rounded-lg border resize-none max-h-28 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${
+                  isOverLimit
+                    ? 'border-red-400 focus:border-red-500 bg-red-50/40'
+                    : 'border-[#CBD5E1] focus:border-[#166534]'
+                }`}
+              />
+              {busy ? (
+                <button
+                  type="button"
+                  onClick={stopGeneration}
+                  title="Dừng tạo câu trả lời"
+                  className="p-2 rounded-lg bg-red-600 hover:bg-red-700 text-white"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim() || isOverLimit || isRateLimited}
+                  className="p-2 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white disabled:opacity-40"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center justify-between text-[10px] px-0.5">
+              <span className="text-slate-400">Enter để gửi · Shift+Enter xuống dòng</span>
+              <span
+                className={`font-mono ${
+                  isOverLimit
+                    ? 'text-red-600 font-bold'
+                    : isNearLimit
+                    ? 'text-amber-600 font-semibold'
+                    : 'text-slate-400'
+                }`}
+              >
+                {charCount.toLocaleString('vi-VN')} / {MAX_PROMPT_CHARS.toLocaleString('vi-VN')}
+              </span>
+            </div>
           </form>
         </div>
       )}

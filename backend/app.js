@@ -52,6 +52,8 @@ const { requireRole } = require("./src/middleware/rbac.middleware");
 const { ROLES } = require("./src/config/rbac");
 const pool = require("./src/config/db");
 const { decryptPII } = require("./src/utils/crypto.util");
+const { ensureEntityCodeColumns } = require("./src/utils/entityCode.util");
+const realtimeBus = require("./src/utils/realtimeBus");
 
 // Startup Task Tracking
 const startupStatus = {
@@ -186,6 +188,16 @@ const runBackgroundStartupTasks = async () => {
     } catch (autoCompleteErr) {
       startupStatus.tasks.autoCompleteTours = `error: ${autoCompleteErr.message}`;
       logStartup("⚠️ Could not auto-complete past tours on startup:", autoCompleteErr);
+    }
+
+    // 6. Ensure tours.code (T001...) and users.employee_code (NV001...) columns & backfill
+    try {
+      await ensureEntityCodeColumns(pool);
+      startupStatus.tasks.entityCodes = "ok";
+      logStartup("✅ Verified tours.code and users.employee_code columns");
+    } catch (codeErr) {
+      startupStatus.tasks.entityCodes = `error: ${codeErr.message}`;
+      logStartup("⚠️ Entity code column check error:", codeErr);
     }
 
     startupStatus.tasksCompleted = true;
@@ -417,6 +429,16 @@ app.use("/api/teams", teamRoutes);
 
 app.use("/api/v1/ai", aiRoutes);
 app.use("/api/ai", aiRoutes);
+
+// Real-time SSE data change stream (auto-refresh UI without manual F5)
+const handleRealtimeEvents = (req, res) => {
+  realtimeBus.addClient(req, res, {
+    userId: req.user?.id || null,
+    role: req.user?.role || "guest",
+  });
+};
+app.get("/api/v1/events/stream", authenticateToken, handleRealtimeEvents);
+app.get("/api/events/stream", authenticateToken, handleRealtimeEvents);
 
 // ── 7. FRONTEND STATIC SERVING & SPA FALLBACK ──────────────────────────────
 const publicDir = path.join(__dirname, "public");

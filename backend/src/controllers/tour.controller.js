@@ -9,6 +9,9 @@ const { calculateNextSlotNum } = require("../utils/scheduleFilter.util");
 const { getAllowedCreatorIds, filterScheduleCustomers, isSaleTeamLeader } = require("../utils/bookingAccess.util");
 const { ensureBookingBillsTableReady, fetchBillsForBookings } = require("../utils/bookingBills.util");
 const { calculateScheduleRevenue } = require("../utils/bookingPayment.util");
+const { formatTourCode, normalizeCode, parseTourIdentifier, ensureEntityCodeColumns } = require("../utils/entityCode.util");
+const realtimeBus = require("../utils/realtimeBus");
+const { notifyTourEvent } = require("../utils/tourTelegramNotify");
 
 /**
  * Helper to calculate fixed tour allowance/salary for HDV based on account level & custom overrides
@@ -39,12 +42,13 @@ const getHdvTourSalary = (user) => {
  */
 exports.list = async (req, res, next) => {
   try {
-    // 1. Auto-complete tour schedules whose date has passed
+    // 1. Auto-complete tour schedules whose date has passed & ensure entity code columns
     await autoCompletePastTours(pool);
+    await ensureEntityCodeColumns(pool);
 
-    const { status } = req.query;
+    const { status, search } = req.query;
     let sql = `
-      SELECT t.id, t.name, t.type, t.location, t.description, t.icon, t.cover_image, t.status as tour_status,
+      SELECT t.id, t.code, t.name, t.type, t.location, t.description, t.icon, t.cover_image, t.status as tour_status,
              COALESCE(t.base_price, 2500000) as tour_base_price,
              COALESCE(t.combo_price, 0) as tour_combo_price,
              COALESCE(t.medal_price, 0) as tour_medal_price,
@@ -80,6 +84,13 @@ exports.list = async (req, res, next) => {
     if (status) {
       sql += ` AND (t.status = ? OR ts.status = ?)`;
       params.push(status, status);
+    }
+
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      const parsed = parseTourIdentifier(q);
+      sql += ` AND (t.name LIKE ? OR t.location LIKE ? OR UPPER(COALESCE(t.code, '')) LIKE ? OR t.id = ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${normalizeCode(q)}%`, parsed.numericId || -1);
     }
 
     sql += ` ORDER BY t.id DESC, ts.start_date ASC`;
@@ -317,6 +328,7 @@ exports.list = async (req, res, next) => {
 
       const rowData = {
         ...r,
+        code: r.code || formatTourCode(r.id),
         guide_name: guideDisplayNames,
         guide_ids: guideIdList,
         guide_details: guideDetails,
@@ -383,19 +395,22 @@ exports.list = async (req, res, next) => {
  */
 exports.get = async (req, res, next) => {
   try {
-    const tourId = req.params.id;
+    await ensureEntityCodeColumns(pool);
+    const parsed = parseTourIdentifier(req.params.id);
 
     const [[tour]] = await pool.query(
       `SELECT t.*, u.full_name as creator_name
        FROM tours t
        LEFT JOIN users u ON t.created_by = u.id
-       WHERE t.id = ? LIMIT 1`,
-      [tourId]
+       WHERE t.id = ? OR UPPER(COALESCE(t.code, '')) = ? LIMIT 1`,
+      [parsed.numericId || -1, parsed.code || '']
     );
 
     if (!tour) {
       return res.status(404).json({ success: false, message: "Không tìm thấy tour." });
     }
+    const tourId = tour.id;
+    tour.code = tour.code || formatTourCode(tour.id);
 
     // Schedules
     const [schedules] = await pool.query(
@@ -655,15 +670,40 @@ exports.create = async (req, res, next) => {
       }
     }
 
+    const finalCode = req.body.code ? normalizeCode(req.body.code) : formatTourCode(tourId);
+    try {
+      await conn.query(
+        `UPDATE tours SET code = ? WHERE id = ? AND (code IS NULL OR TRIM(code) = '' OR ? = 1)`,
+        [finalCode, tourId, req.body.code ? 1 : 0]
+      );
+    } catch (_) {}
+
     await conn.commit();
     conn.release();
+
+    realtimeBus.emitChange("tours", existingTour ? "updated" : "created", { id: tourId, code: finalCode, name: name.trim() });
+
+    let telegramNotification = null;
+    if (!existingTour) {
+      telegramNotification = await notifyTourEvent({
+        action: "created",
+        tourCode: finalCode,
+        tourName: name.trim(),
+        location,
+        basePrice: cleanPrice,
+        comboPrice: cleanComboPrice,
+        actorName: req.user?.full_name || "Founder",
+        actorRole: req.user?.role || "founder",
+        userId: req.user?.id || 1,
+      });
+    }
 
     return res.status(201).json({
       success: true,
       message: existingTour
-        ? (hasSchedule ? `Đã thêm lịch khởi hành mới [${slotLabel}] cho tuyến tour [${name.trim()}] thành công!` : `Đã cập nhật tuyến tour [${name.trim()}] thành công!`)
-        : `Tạo tuyến tour mới [${name.trim()}] thành công!`,
-      data: { id: tourId, name: name.trim() },
+        ? (hasSchedule ? `Đã thêm lịch khởi hành mới [${slotLabel}] cho tuyến tour [${name.trim()}] (${finalCode}) thành công!` : `Đã cập nhật tuyến tour [${name.trim()}] (${finalCode}) thành công!`)
+        : `Tạo tuyến tour mới [${name.trim()}] (${finalCode}) thành công!`,
+      data: { id: tourId, code: finalCode, name: name.trim(), telegram_notification: telegramNotification },
     });
   } catch (error) {
     await conn.rollback();
@@ -768,6 +808,7 @@ exports.update = async (req, res, next) => {
     await conn.commit();
     conn.release();
 
+    realtimeBus.emitChange("tours", "updated", { id: Number(tourId) });
     return res.status(200).json({ success: true, message: "Cập nhật tour thành công." });
   } catch (error) {
     await conn.rollback();
@@ -778,11 +819,64 @@ exports.update = async (req, res, next) => {
 
 /**
  * DELETE /api/v1/tours/:id - Xóa Tour (Chỉ Founder)
+ * Nếu tour đã có booking chưa hủy -> tự động chuyển sang trạng thái 'cancelled' (xóa mềm) để bảo toàn báo cáo tài chính.
  */
 exports.remove = async (req, res, next) => {
   try {
-    await pool.query(`DELETE FROM tours WHERE id = ?`, [req.params.id]);
-    return res.status(200).json({ success: true, message: "Đã xóa tour." });
+    await ensureEntityCodeColumns(pool);
+    const parsed = parseTourIdentifier(req.params.id);
+    const [[tour]] = await pool.query(
+      `SELECT id, code, name FROM tours WHERE id = ? OR UPPER(COALESCE(code, '')) = ? LIMIT 1`,
+      [parsed.numericId || -1, parsed.code || ""]
+    );
+    if (!tour) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy tour cần xóa." });
+    }
+    const [[bookingCount]] = await pool.query(
+      `SELECT COUNT(*) as cnt
+       FROM bookings b
+       JOIN tour_schedules ts ON b.tour_schedule_id = ts.id
+       WHERE ts.tour_id = ? AND b.status != 'cancelled'`,
+      [tour.id]
+    );
+    const tourCode = tour.code || formatTourCode(tour.id);
+    if (Number(bookingCount?.cnt || 0) > 0) {
+      await pool.query(`UPDATE tours SET status = 'cancelled' WHERE id = ?`, [tour.id]);
+      await pool.query(`UPDATE tour_schedules SET status = 'cancelled' WHERE tour_id = ?`, [tour.id]);
+      realtimeBus.emitChange("tours", "deleted", { id: tour.id, code: tourCode, soft_deleted: true });
+      const telegramNotification = await notifyTourEvent({
+        action: "deleted",
+        tourCode,
+        tourName: tour.name,
+        softDeleted: true,
+        actorName: req.user?.full_name || "Founder",
+        actorRole: req.user?.role || "founder",
+        userId: req.user?.id || 1,
+      });
+      return res.status(200).json({
+        success: true,
+        soft_deleted: true,
+        telegram_notification: telegramNotification,
+        message: `Tour ${tour.name} (${tourCode}) đã có ${bookingCount.cnt} đơn đặt chỗ nên đã chuyển sang trạng thái lưu trữ/đã hủy để bảo toàn báo cáo tài chính.`,
+      });
+    }
+    await pool.query(`DELETE FROM tour_schedules WHERE tour_id = ?`, [tour.id]);
+    await pool.query(`DELETE FROM tours WHERE id = ?`, [tour.id]);
+    realtimeBus.emitChange("tours", "deleted", { id: tour.id, code: tourCode, soft_deleted: false });
+    const telegramNotification = await notifyTourEvent({
+      action: "deleted",
+      tourCode,
+      tourName: tour.name,
+      softDeleted: false,
+      actorName: req.user?.full_name || "Founder",
+      actorRole: req.user?.role || "founder",
+      userId: req.user?.id || 1,
+    });
+    return res.status(200).json({
+      success: true,
+      telegram_notification: telegramNotification,
+      message: `Đã xóa tour ${tour.name} (${tourCode}).`,
+    });
   } catch (error) {
     next(error);
   }
@@ -905,6 +999,7 @@ exports.createSchedule = async (req, res, next) => {
     await conn.commit();
     conn.release();
 
+    realtimeBus.emitChange("tours", "schedule_created", { tour_id: Number(tourId), schedule_id: result.insertId });
     return res.status(201).json({
       success: true,
       message: `Đã thêm lịch khởi hành [${cleanLabel}] thành công!`,
@@ -1091,6 +1186,7 @@ exports.updateSchedule = async (req, res, next) => {
       );
     }
 
+    realtimeBus.emitChange("tours", "schedule_updated", { schedule_id: Number(scheduleId) });
     return res.status(200).json({ success: true, message: "Đã cập nhật đợt lịch khởi hành thành công!" });
   } catch (error) {
     console.error("Update schedule error:", error);
@@ -1121,6 +1217,7 @@ exports.deleteSchedule = async (req, res, next) => {
     await conn.commit();
     conn.release();
 
+    realtimeBus.emitChange("tours", "schedule_deleted", { schedule_id: Number(scheduleId) });
     return res.status(200).json({ success: true, message: "Đã xóa đợt lịch khởi hành thành công!" });
   } catch (error) {
     await conn.rollback();
@@ -1201,6 +1298,7 @@ exports.cancelTour = async (req, res, next) => {
     await conn.commit();
     conn.release();
 
+    realtimeBus.emitChange("tours", "cancelled", { id: Number(tourId) });
     return res.status(200).json({
       success: true,
       message: `Đã hủy tour, hoàn trả toàn bộ tiền cọc và phát hành ${bookings.length} Voucher (50% cọc) cho khách hàng thành công.`,
@@ -1279,6 +1377,7 @@ exports.updateScheduleCosts = async (req, res, next) => {
       req,
     });
 
+    realtimeBus.emitChange("tours", "costs_updated", { schedule_id: Number(scheduleId) });
     return res.status(200).json({
       success: true,
       message: "Đã lưu cập nhật chi phí thực tế cho tour thành công.",

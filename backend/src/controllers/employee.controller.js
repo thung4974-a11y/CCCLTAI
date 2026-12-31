@@ -2,15 +2,18 @@ const pool = require("../config/db");
 const { logAudit } = require("../utils/audit.util");
 const { encryptPII, decryptPII, maskCitizenId } = require("../utils/crypto.util");
 const bcrypt = require("bcryptjs");
+const { formatEmployeeCode, normalizeCode, parseEmployeeIdentifier, ensureEntityCodeColumns } = require("../utils/entityCode.util");
+const realtimeBus = require("../utils/realtimeBus");
 
 /**
  * GET /api/v1/employees - Danh sách nhân sự kèm thông tin ban/nhóm và KPI & Lương
  */
 exports.list = async (req, res, next) => {
   try {
-    const { department, team_id, status } = req.query;
+    await ensureEntityCodeColumns(pool);
+    const { department, team_id, status, search } = req.query;
     let sql = `
-      SELECT u.id, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
+      SELECT u.id, u.employee_code, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
              u.kpi_target, u.status, u.avatar_initials, u.avatar_color,
              DATE_FORMAT(u.created_at, '%d/%m/%Y') as joined_date,
              COALESCE(tm.team_id, t_lead.id) as team_id,
@@ -37,8 +40,14 @@ exports.list = async (req, res, next) => {
       sql += ` AND u.status = ?`;
       params.push(status);
     }
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      const parsed = parseEmployeeIdentifier(q);
+      sql += ` AND (u.full_name LIKE ? OR u.email LIKE ? OR u.phone LIKE ? OR UPPER(COALESCE(u.employee_code, '')) LIKE ? OR u.id = ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${normalizeCode(q)}%`, parsed.numericId || -1);
+    }
 
-    sql += ` GROUP BY u.id, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
+    sql += ` GROUP BY u.id, u.employee_code, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
                       u.kpi_target, u.status, u.avatar_initials, u.avatar_color, u.created_at,
                       tm.team_id, t_lead.id, t_member.name, t_lead.name,
                       uso.custom_base_salary, uso.note
@@ -46,7 +55,7 @@ exports.list = async (req, res, next) => {
     const [rows] = await pool.query(sql, params);
     const isOps = (req.user?.role || '').toLowerCase() === 'operations';
     const cleanRows = rows.map(r => {
-      const item = { ...r };
+      const item = { ...r, employee_code: r.employee_code || formatEmployeeCode(r.id) };
       if (isOps) {
         delete item.custom_base_salary;
         delete item.custom_commission_rate;
@@ -75,9 +84,10 @@ exports.get = async (req, res, next) => {
       });
     }
 
-    const userId = req.params.id;
+    await ensureEntityCodeColumns(pool);
+    const parsed = parseEmployeeIdentifier(req.params.id);
     const [[user]] = await pool.query(
-      `SELECT u.id, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
+      `SELECT u.id, u.employee_code, u.full_name, u.email, u.phone, u.citizen_id_masked, u.role, u.level, u.department,
               u.kpi_target, u.status, u.avatar_initials, u.avatar_color,
               DATE_FORMAT(u.created_at, '%d/%m/%Y') as joined_date,
               COALESCE(tm.team_id, t_lead.id) as team_id,
@@ -88,13 +98,14 @@ exports.get = async (req, res, next) => {
        LEFT JOIN teams t_member ON tm.team_id = t_member.id
        LEFT JOIN teams t_lead ON u.id = t_lead.leader_id
        LEFT JOIN user_salary_overrides uso ON u.id = uso.user_id
-       WHERE u.id = ? LIMIT 1`,
-      [userId]
+       WHERE u.id = ? OR UPPER(COALESCE(u.employee_code, '')) = ? LIMIT 1`,
+      [parsed.numericId || -1, parsed.code || '']
     );
 
     if (!user) {
       return res.status(404).json({ success: false, message: "Không tìm thấy nhân viên." });
     }
+    user.employee_code = user.employee_code || formatEmployeeCode(user.id);
 
     return res.status(200).json({ success: true, data: user });
   } catch (error) {
@@ -133,6 +144,10 @@ exports.create = async (req, res, next) => {
     );
 
     const newUserId = resUser.insertId;
+    const empCode = formatEmployeeCode(newUserId);
+    try {
+      await pool.query(`UPDATE users SET employee_code = ? WHERE id = ?`, [empCode, newUserId]);
+    } catch (_) {}
 
     if (team_id) {
       await pool.query(
@@ -159,10 +174,11 @@ exports.create = async (req, res, next) => {
       );
     }
 
+    realtimeBus.emitChange("employees", "created", { id: newUserId, employee_code: empCode });
     return res.status(201).json({
       success: true,
-      message: "Tạo tài khoản nhân sự mới thành công.",
-      data: { id: newUserId, full_name, email, role, citizen_id_masked: maskedCitizenId },
+      message: `Tạo tài khoản nhân sự mới (${empCode}) thành công.`,
+      data: { id: newUserId, employee_code: empCode, full_name, email, role, citizen_id_masked: maskedCitizenId },
     });
   } catch (error) {
     next(error);

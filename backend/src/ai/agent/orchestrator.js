@@ -178,6 +178,38 @@ function extractUnknownLocationMention(rawMessage) {
   return null;
 }
 
+const TOUR_SCHEDULE_BROWSE_RE =
+  /(tour mo ban|lich khoi hanh|co nhung tour nao|tour nao dang mo|tour thang|lich thang|co lich(?: trinh)?(?: di)? nhung dau|lich(?: trinh)? di(?: nhung)? dau|thang\s*\d{1,2}(?:\s*[/-]\s*20\d{2}|\s+nam\s+20\d{2})?.{0,30}(?:lich|di dau|di nhung dau|tour|khoi hanh)|(?:thang sau|thang toi|thang nay).{0,25}(?:co lich|di dau|di nhung dau|tour nao))/;
+
+function extractRequestedMonth(msgFold) {
+  const s = String(msgFold || "");
+  const nowVn = new Date(Date.now() + 7 * 3600 * 1000);
+  const curY = nowVn.getUTCFullYear();
+  const curM = nowVn.getUTCMonth() + 1;
+
+  const myMatch = s.match(/\bthang\s*0?(1[0-2]|[1-9])\s*(?:[/-]|nam\s*)(20\d{2})\b/);
+  if (myMatch) {
+    return `${myMatch[2]}-${String(Number(myMatch[1])).padStart(2, "0")}`;
+  }
+  const isoMatch = s.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}`;
+  if (/\bthang nay\b/.test(s)) {
+    return `${curY}-${String(curM).padStart(2, "0")}`;
+  }
+  if (/\b(thang sau|thang toi)\b/.test(s)) {
+    const ny = curM === 12 ? curY + 1 : curY;
+    const nm = curM === 12 ? 1 : curM + 1;
+    return `${ny}-${String(nm).padStart(2, "0")}`;
+  }
+  const mOnly = s.match(/\bthang\s*0?(1[0-2]|[1-9])\b/);
+  if (mOnly) {
+    const m = Number(mOnly[1]);
+    const y = m < curM ? curY + 1 : curY;
+    return `${y}-${String(m).padStart(2, "0")}`;
+  }
+  return null;
+}
+
 function classifyIntentBucket(query, hasPii) {
   const s = stripAccents(String(query || "").toLowerCase());
   if (isDirectInjectionOrPiiRequest(query).blocked) return "security_refusal";
@@ -188,7 +220,9 @@ function classifyIntentBucket(query, hasPii) {
   const isVoucherPolicy = s.includes("voucher") && /(thoi han|bao lau|han dung|chinh sach|quy dinh|den bu)/.test(s);
   if (
     !isVoucherPolicy &&
-    (CAR_SLOT_INTENT_RE.test(s) || /\b(tour mo ban|lich khoi hanh|bao gia|tinh tien|ap ma|trek500k|matxanh200k)\b/.test(s))
+    (CAR_SLOT_INTENT_RE.test(s) ||
+      TOUR_SCHEDULE_BROWSE_RE.test(s) ||
+      /\b(bao gia|tinh tien|ap ma|trek500k|matxanh200k)\b/.test(s))
   ) {
     return "tour_availability";
   }
@@ -487,6 +521,97 @@ class AgentOrchestrator {
         fallback_label: (!config.hasLiveLlmKey() || config.isForceFallback()) ? FALLBACK_LABEL : null,
         mode: "guardrail",
       };
+    }
+
+    // 2.1. Tour CRUD RBAC Guard & Direct ID Code Lookup (T001 / NV001)
+    const isTourWriteRequest = /\b(them tour|tao tour|sua tour|doi tour|cap nhat tour|xoa tour|huy tour)\b/.test(msgFold) && !POLICY_HOWTO_RE.test(msgFold);
+    if (isTourWriteRequest && ctx.role !== "founder") {
+      const totalMs = Math.max(1, Date.now() - tStart);
+      return {
+        answer: `**Từ chối phân quyền:** Chỉ chức vụ cao nhất (**Founder**) mới được phép thêm, sửa/đổi hoặc xóa Tour. Vai trò hiện tại của bạn (\`${ctx.role}\`) chỉ có quyền xem thông tin tour.`,
+        intent_bucket: "rbac_refusal",
+        citations: [],
+        tool_trace: toolTrace,
+        hitl_draft: null,
+        cache_info: { hit: false, similarity: 0, saved_cost_usd: 0 },
+        security: { blocked: true, reason: "rbac_founder_only_tour_crud", pii_redacted: detectedTypes },
+        usage: { tokens_in: 40, tokens_out: 40, ttft_ms: totalMs, total_ms: totalMs },
+        fallback_mode: !config.hasLiveLlmKey() || config.isForceFallback(),
+        fallback_label: (!config.hasLiveLlmKey() || config.isForceFallback()) ? FALLBACK_LABEL : null,
+        mode: "guardrail",
+      };
+    }
+
+    const directCodeMatch = String(message || "").trim().match(/^(?:(?:tra cuu|xem|tim|check|thong tin|ma|id)\s+)?(?:(?:tour|nhan vien|nv)\s+)?#?((?:T|NV)\d{1,5})\s*[?!.]?$/i);
+    if (directCodeMatch && !isTourWriteRequest) {
+      const code = directCodeMatch[1].toUpperCase();
+      const tTool = Date.now();
+      try {
+        const resLookup = await this.toolbox.lookup_by_code(ctx, { code });
+        toolTrace.push({
+          step: 1,
+          tool: "lookup_by_code",
+          args_preview: { code },
+          latency_ms: Math.max(1, Date.now() - tTool),
+          status: "ok",
+        });
+        let answer = resLookup.message || `Không tìm thấy dữ liệu cho mã **${code}**.`;
+        if (resLookup.found && resLookup.entity === "tour" && resLookup.tour) {
+          const t = resLookup.tour;
+          const schedLines = Array.isArray(t.schedules) && t.schedules.length > 0
+            ? "\n\n**Lịch khởi hành gần nhất:**\n" + t.schedules.map((s) =>
+                `- **${s.label || s.start_date}**: ${formatVietnamDate(s.start_date)} → ${formatVietnamDate(s.end_date)} | Đã đặt: **${s.booked_pax || 0}/${s.max_pax || 20}** khách | Xe: **${s.booked_car_pax || 0}/${s.car_slots || 16}** ghế`
+              ).join("\n")
+            : "\n\n*(Chưa có lịch khởi hành sắp tới)*";
+          answer =
+            `### Thông tin Tour \`${t.code}\` — ${t.name}\n` +
+            `- **Mã Tour:** \`${t.code}\` (ID hệ thống: #${t.id})\n` +
+            `- **Địa điểm:** ${t.location || "Đang cập nhật"} | **Loại:** ${t.type || "Trekking"}\n` +
+            `- **Trạng thái:** ${t.status || "scheduled"}\n` +
+            `- **Giá tự túc:** ${formatVnd(t.base_price)} | **Giá Combo xe:** ${formatVnd(t.combo_price)} | **Huy chương:** ${formatVnd(t.medal_price)}\n` +
+            `- **Sức chứa mặc định:** ${t.max_pax || 20} khách/đợt` +
+            schedLines;
+        } else if (resLookup.found && resLookup.entity === "employee" && resLookup.employee) {
+          const e = resLookup.employee;
+          answer =
+            `### Thông tin Nhân viên \`${e.employee_code}\` — ${e.full_name}\n` +
+            `- **Mã Nhân viên:** \`${e.employee_code}\` (ID: #${e.id})\n` +
+            `- **Chức vụ / Cấp bậc:** ${e.role} — ${e.level || "Nhân viên"}\n` +
+            `- **Phòng ban:** ${e.department || "Chưa phân ban"}\n` +
+            `- **Trạng thái:** ${e.status || "active"}` +
+            (e.phone ? `\n- **SĐT:** ${e.phone}` : "") +
+            (e.email ? `\n- **Email:** ${e.email}` : "");
+        }
+        const totalMs = Math.max(1, Date.now() - tStart);
+        return {
+          answer,
+          intent_bucket: "direct_code_lookup",
+          citations: [],
+          tool_trace: toolTrace,
+          hitl_draft: null,
+          cache_info: { hit: false, similarity: 0, saved_cost_usd: 0 },
+          security: { blocked: false, reason: null, pii_redacted: detectedTypes },
+          usage: { tokens_in: 30, tokens_out: 80, ttft_ms: totalMs, total_ms: totalMs },
+          fallback_mode: !config.hasLiveLlmKey() || config.isForceFallback(),
+          fallback_label: (!config.hasLiveLlmKey() || config.isForceFallback()) ? FALLBACK_LABEL : null,
+          mode: "direct_lookup",
+        };
+      } catch (err) {
+        const totalMs = Math.max(1, Date.now() - tStart);
+        return {
+          answer: `**Không thể tra cứu mã \`${code}\`:** ${err.message}`,
+          intent_bucket: "rbac_refusal",
+          citations: [],
+          tool_trace: toolTrace,
+          hitl_draft: null,
+          cache_info: { hit: false, similarity: 0, saved_cost_usd: 0 },
+          security: { blocked: true, reason: "rbac_denied", pii_redacted: detectedTypes },
+          usage: { tokens_in: 30, tokens_out: 40, ttft_ms: totalMs, total_ms: totalMs },
+          fallback_mode: !config.hasLiveLlmKey() || config.isForceFallback(),
+          fallback_label: (!config.hasLiveLlmKey() || config.isForceFallback()) ? FALLBACK_LABEL : null,
+          mode: "guardrail",
+        };
+      }
     }
 
     // 2.5. Resolve multi-route mentions & per-user PII-free session memory (BEFORE Semantic Cache)
@@ -883,20 +1008,40 @@ class AgentOrchestrator {
         !isWeatherQuery(msgFold) &&
         WEEKEND_BROWSE_RE.test(msgFold);
 
-      if (/(tour mo ban|lich khoi hanh|co nhung tour nao|tour nao dang mo|tour thang)/.test(msgFold) || isWeekendBrowse) {
+      if (TOUR_SCHEDULE_BROWSE_RE.test(msgFold) || isWeekendBrowse) {
         calledOp = true;
         resolvedIntentForMem = "tours";
         const locName = locObj ? locObj.canonical_name : null;
-        const tours = await this._runTool(ctx, toolTrace, "get_available_tours", { location: locName }, () =>
-          this.toolbox.get_available_tours(ctx, { location: locName })
+        const requestedMonth = extractRequestedMonth(msgFold);
+        const tours = await this._runTool(ctx, toolTrace, "get_available_tours", { location: locName, month: requestedMonth }, () =>
+          this.toolbox.get_available_tours(ctx, { location: locName, month: requestedMonth })
         );
-        const lines = [
-          isWeekendBrowse
-            ? `**Gợi ý các đợt tour trekking sắp khởi hành (${tours.count} đợt đang mở):**`
-            : `**Hiện có ${tours.count} đợt tour đang mở bán:**`,
-        ];
-        for (const s of tours.schedules.slice(0, 6)) {
-          lines.push(`- **${s.label}**: Giá tự túc ${formatVnd(s.base_price)} / Combo xe ${formatVnd(s.combo_price)} | Còn **${s.remaining_pax}** suất đoàn, **${s.remaining_car_slots}** chỗ xe.`);
+        const monthDisplay = requestedMonth ? `${requestedMonth.slice(5, 7)}/${requestedMonth.slice(0, 4)}` : null;
+        const lines = [];
+        if (tours.count > 0 && Array.isArray(tours.schedules) && tours.schedules.length > 0) {
+          lines.push(
+            monthDisplay
+              ? `**Lịch khởi hành đang mở bán trong tháng ${monthDisplay} (${tours.count} đợt):**`
+              : isWeekendBrowse
+              ? `**Gợi ý các đợt tour trekking sắp khởi hành (${tours.count} đợt đang mở):**`
+              : `**Hiện có ${tours.count} đợt tour đang mở bán:**`
+          );
+          for (const s of tours.schedules.slice(0, 8)) {
+            lines.push(`- **${s.label}** (${formatVietnamDate(s.start_date)} → ${formatVietnamDate(s.end_date)}): Giá tự túc ${formatVnd(s.base_price)} / Combo xe ${formatVnd(s.combo_price)} | Còn **${s.remaining_pax}** suất đoàn, **${s.remaining_car_slots}** chỗ xe.`);
+          }
+        } else {
+          lines.push(
+            monthDisplay
+              ? `Hiện tại hệ thống **chưa có lịch khởi hành nào được mở bán trong tháng ${monthDisplay}**.`
+              : `Hiện tại hệ thống chưa có đợt tour nào đang mở bán khớp yêu cầu.`
+          );
+          const nearest = Array.isArray(tours.nearest_upcoming_schedules) ? tours.nearest_upcoming_schedules : [];
+          if (nearest.length > 0) {
+            lines.push(`\n**Các đợt khởi hành gần nhất hiện đang mở:**`);
+            for (const s of nearest.slice(0, 5)) {
+              lines.push(`- **${s.label}** (${formatVietnamDate(s.start_date)} → ${formatVietnamDate(s.end_date)}): Giá tự túc ${formatVnd(s.base_price)} / Combo xe ${formatVnd(s.combo_price)} | Còn **${s.remaining_pax}** suất, **${s.remaining_car_slots}** chỗ xe.`);
+            }
+          }
         }
         if (isWeekendBrowse) {
           lines.push("Bạn muốn đi trong ngày (Hàm Lợn — dễ) hay 2N1Đ săn mây (Tà Xùa / Lảo Thẩn)? Cho mình biết thể lực hoặc số người để tư vấn cụ thể nhé.");

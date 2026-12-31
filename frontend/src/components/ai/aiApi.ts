@@ -15,14 +15,18 @@ export interface ToolTraceItem {
   status?: 'ok' | 'denied' | 'error';
 }
 
+export const MAX_PROMPT_CHARS = 3000;
+
 export interface HitlDraft {
   draft_id: string;
-  action_type?: 'create_booking' | 'send_notification' | string;
+  action_type?: 'create_booking' | 'send_notification' | 'manage_tour' | string;
   tour_schedule_id: number | null;
   fields: Record<string, any>;
-  missing_fields: string[];
-  warnings: string[];
-  requires_confirm: boolean;
+  missing_fields?: string[];
+  warnings?: string[];
+  requires_confirm?: boolean;
+  summary?: string;
+  existing_tour?: Record<string, any> | null;
   status?: string;
   expires_at?: string;
   expires_at_ms?: number;
@@ -95,6 +99,7 @@ export interface DoneInfo {
   fallback_reason?: string | null;
   intent_bucket?: string;
   security?: { blocked?: boolean; reason?: string; pii_redacted?: string[] };
+  limit_info?: { max_prompt_chars?: number; remaining_rpm?: number; rpm_limit?: number } | null;
 }
 
 export interface DemoUserItem {
@@ -161,6 +166,15 @@ function resolveChatEndpoint(
   return demoMode ? `${AI_BASE_URL}/demo/chat` : `${AI_BASE_URL}/chat`;
 }
 
+export interface AiStreamError {
+  code?: string;
+  message: string;
+  retry_after_sec?: number;
+  limit_type?: string;
+  max_chars?: number;
+  current_chars?: number;
+}
+
 export interface StreamHandlers {
   onToken?: (delta: string) => void;
   onCitation?: (cit: CitationItem) => void;
@@ -170,7 +184,27 @@ export interface StreamHandlers {
   onHitlDraft?: (draft: HitlDraft) => void;
   onCacheInfo?: (info: CacheInfo) => void;
   onDone?: (info: DoneInfo) => void;
-  onError?: (err: { code?: string; message: string }) => void;
+  onError?: (err: AiStreamError) => void;
+}
+
+async function parseErrorResponse(res: Response): Promise<AiStreamError> {
+  const txt = await res.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(txt);
+    return {
+      code: parsed.code || String(res.status),
+      message: parsed.message || txt || 'Không thể kết nối dịch vụ AI.',
+      retry_after_sec: parsed.retry_after_sec,
+      limit_type: parsed.limit_type,
+      max_chars: parsed.max_chars,
+      current_chars: parsed.current_chars,
+    };
+  } catch (_) {
+    return {
+      code: String(res.status),
+      message: txt || 'Không thể kết nối dịch vụ AI.',
+    };
+  }
 }
 
 function dispatchJsonResult(data: any, handlers: StreamHandlers): void {
@@ -215,8 +249,7 @@ async function fetchNonStreamJson(
   });
 
   if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    handlers.onError?.({ code: String(res.status), message: txt || 'Không thể kết nối dịch vụ AI.' });
+    handlers.onError?.(await parseErrorResponse(res));
     return;
   }
 
@@ -240,16 +273,18 @@ export async function streamAiChat(
     rag_mode?: string;
   },
   handlers: StreamHandlers,
-  options?: { demoMode?: boolean; stream?: boolean }
+  options?: { demoMode?: boolean; stream?: boolean; signal?: AbortSignal }
 ): Promise<void> {
   const demoMode = Boolean(options?.demoMode);
   const useStream = options?.stream !== false;
+  const signal = options?.signal;
   const url = resolveChatEndpoint(endpoint, demoMode);
 
   if (!useStream) {
     try {
       await fetchNonStreamJson(url, payload, handlers, demoMode);
     } catch (e: any) {
+      if (e?.name === 'AbortError') return;
       handlers.onError?.({ message: e?.message || 'Không thể kết nối dịch vụ AI.' });
     }
     return;
@@ -262,11 +297,11 @@ export async function streamAiChat(
       headers: buildAuthHeaders(demoMode, 'text/event-stream, application/json'),
       credentials: 'include',
       body: JSON.stringify({ ...payload, stream: true }),
+      signal,
     });
 
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      handlers.onError?.({ code: String(res.status), message: txt || 'Không thể kết nối dịch vụ AI.' });
+      handlers.onError?.(await parseErrorResponse(res));
       return;
     }
 

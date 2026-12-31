@@ -17,6 +17,7 @@ const { SemanticCache } = require("./cache/semanticCache");
 const { PublicRateLimiter } = require("./cache/rateLimiter");
 const { MetricsLogger } = require("./cache/metrics");
 const { AgentOrchestrator } = require("./agent/orchestrator");
+const realtimeBus = require("../utils/realtimeBus");
 
 // Singleton AI engine initialized inside the Express process
 const store = new AIDataStore();
@@ -28,9 +29,28 @@ const retriever = new HybridRetriever(config.kbDir, {
 const vault = new PIIVault(10 * 60 * 1000);
 const toolbox = new TourOSToolbox(store, retriever, vault);
 const cache = new SemanticCache();
-const rateLimiter = new PublicRateLimiter(config.publicWidgetRpm, config.publicWidgetDailyTokenCap);
+const rateLimiter = new PublicRateLimiter(config.publicWidgetRpm, config.publicWidgetDailyTokenCap, "Public Widget");
+const staffRateLimiter = new PublicRateLimiter(config.staffChatRpm, config.staffChatDailyTokenCap, "TourOS Copilot");
 const metrics = new MetricsLogger(store);
 const orchestrator = new AgentOrchestrator(toolbox, cache, vault, metrics);
+
+function validatePromptMessage(rawMessage) {
+  const maxChars = config.maxPromptChars || 3000;
+  const message = String(rawMessage || "").trim();
+  if (!message) {
+    return { ok: false, code: "EMPTY_PROMPT", message: "Vui lòng nhập nội dung câu hỏi.", max_chars: maxChars, current_chars: 0 };
+  }
+  if (message.length > maxChars) {
+    return {
+      ok: false,
+      code: "PROMPT_TOO_LONG",
+      message: `Bạn đã nhập vượt quá giới hạn ${maxChars.toLocaleString("vi-VN")} ký tự (hiện tại: ${message.length.toLocaleString("vi-VN")} ký tự). Vui lòng rút gọn nội dung rồi gửi lại.`,
+      max_chars: maxChars,
+      current_chars: message.length,
+    };
+  }
+  return { ok: true, message, max_chars: maxChars, current_chars: message.length };
+}
 
 function writeSseEvent(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -90,6 +110,7 @@ function sendChatResponse(req, res, result) {
     fallback_reason: result.fallback_reason,
     intent_bucket: result.intent_bucket,
     security: result.security,
+    limit_info: result.limit_info || null,
   });
   return res.end();
 }
@@ -119,6 +140,7 @@ exports.health = (_req, res) => {
     embedding_model: auth.embeddingModel,
     storage_mode: store.getStorageMode(),
     semantic_cache_enabled: config.semanticCacheEnabled,
+    max_prompt_chars: config.maxPromptChars || 3000,
   });
 };
 
@@ -152,24 +174,43 @@ exports.demoUsers = (_req, res) => {
 
 exports.publicChat = async (req, res) => {
   const clientIp = getClientIp(req);
+  const promptCheck = validatePromptMessage(req.body?.message);
+  if (!promptCheck.ok) {
+    return res.status(400).json({
+      success: false,
+      code: promptCheck.code,
+      max_chars: promptCheck.max_chars,
+      current_chars: promptCheck.current_chars,
+      message: promptCheck.message,
+    });
+  }
   const check = rateLimiter.checkAllowed(clientIp);
   if (!check.allowed) {
-    return res.status(429).json({ success: false, code: "RATE_LIMITED", message: check.message });
-  }
-  const message = String(req.body?.message || "").trim();
-  if (!message || message.length > 4000) {
-    return res.status(400).json({ success: false, message: "Câu hỏi không hợp lệ (1–4000 ký tự)." });
+    return res.status(429).json({
+      success: false,
+      code: "RATE_LIMITED",
+      limit_type: check.limit_type,
+      retry_after_sec: check.retry_after_sec,
+      remaining_rpm: check.remaining_rpm,
+      rpm_limit: check.rpm_limit,
+      message: check.message,
+    });
   }
   try {
     const ctx = resolveUserContext({ role: "guest", fullName: "Khách vãng lai" });
     ctx.useLiveDb = true;
-    const result = await orchestrator.run(ctx, message, {
+    const result = await orchestrator.run(ctx, promptCheck.message, {
       sessionId: req.body?.session_id || `pub_${clientIp}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
       useLiveDb: true,
     });
     rateLimiter.recordTokens(clientIp, (result.usage?.tokens_in || 0) + (result.usage?.tokens_out || 0));
+    result.limit_info = {
+      max_prompt_chars: promptCheck.max_chars,
+      remaining_rpm: check.remaining_rpm,
+      rpm_limit: check.rpm_limit,
+    };
     return sendChatResponse(req, res, result);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -177,11 +218,30 @@ exports.publicChat = async (req, res) => {
 };
 
 exports.chat = async (req, res) => {
-  const message = String(req.body?.message || "").trim();
-  if (!message || message.length > 4000) {
-    return res.status(400).json({ success: false, message: "Câu hỏi không hợp lệ (1–4000 ký tự)." });
+  const promptCheck = validatePromptMessage(req.body?.message);
+  if (!promptCheck.ok) {
+    return res.status(400).json({
+      success: false,
+      code: promptCheck.code,
+      max_chars: promptCheck.max_chars,
+      current_chars: promptCheck.current_chars,
+      message: promptCheck.message,
+    });
   }
   const user = req.user || {};
+  const limiterKey = user.id ? `user:${user.id}` : `ip:${getClientIp(req)}`;
+  const check = staffRateLimiter.checkAllowed(limiterKey);
+  if (!check.allowed) {
+    return res.status(429).json({
+      success: false,
+      code: "RATE_LIMITED",
+      limit_type: check.limit_type,
+      retry_after_sec: check.retry_after_sec,
+      remaining_rpm: check.remaining_rpm,
+      rpm_limit: check.rpm_limit,
+      message: check.message,
+    });
+  }
   const ctx = resolveUserContext({
     userId: user.id,
     role: user.role || "nv_sale",
@@ -190,12 +250,18 @@ exports.chat = async (req, res) => {
   });
   ctx.useLiveDb = true;
   try {
-    const result = await orchestrator.run(ctx, message, {
+    const result = await orchestrator.run(ctx, promptCheck.message, {
       sessionId: req.body?.session_id || `u_${ctx.user_id}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
       useLiveDb: true,
     });
+    staffRateLimiter.recordTokens(limiterKey, (result.usage?.tokens_in || 0) + (result.usage?.tokens_out || 0));
+    result.limit_info = {
+      max_prompt_chars: promptCheck.max_chars,
+      remaining_rpm: check.remaining_rpm,
+      rpm_limit: check.rpm_limit,
+    };
     return sendChatResponse(req, res, result);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -206,9 +272,15 @@ exports.demoChat = async (req, res) => {
   if (!config.isDemoModeEnabled()) {
     return res.status(403).json({ success: false, message: "Chế độ Demo AI đang bị tắt." });
   }
-  const message = String(req.body?.message || "").trim();
-  if (!message || message.length > 4000) {
-    return res.status(400).json({ success: false, message: "Câu hỏi không hợp lệ (1–4000 ký tự)." });
+  const promptCheck = validatePromptMessage(req.body?.message);
+  if (!promptCheck.ok) {
+    return res.status(400).json({
+      success: false,
+      code: promptCheck.code,
+      max_chars: promptCheck.max_chars,
+      current_chars: promptCheck.current_chars,
+      message: promptCheck.message,
+    });
   }
   const ctx = resolveUserContext({
     userId: req.body?.user_id,
@@ -217,7 +289,7 @@ exports.demoChat = async (req, res) => {
   });
   ctx.useLiveDb = false;
   try {
-    const result = await orchestrator.run(ctx, message, {
+    const result = await orchestrator.run(ctx, promptCheck.message, {
       sessionId: req.body?.session_id || `demo_${ctx.role}`,
       useCache: req.body?.use_cache !== false,
       ragMode: req.body?.rag_mode || "hybrid_rerank",
@@ -234,7 +306,13 @@ async function handleConfirm(ctx, draftId, req, res) {
     const edited = req.body?.edited_args || req.body?.edited_fields || {};
     const data = await toolbox.confirmDraftBooking(ctx, draftId, edited, getClientIp(req));
     if (data.action_type !== "send_notification") {
-      data.cache_invalidated_entries = cache.invalidate(["tour_availability"]);
+      data.cache_invalidated_entries = cache.invalidate(["tour_availability", "tour_quote", "rag_static"]);
+    }
+    if (data.action_type === "manage_tour") {
+      realtimeBus.emitChange("tours", data.operation || "updated", { id: data.tour_id, code: data.tour_code });
+    } else if (data.action_type !== "send_notification") {
+      realtimeBus.emitChange("bookings", "created", { id: data.booking_id });
+      realtimeBus.emitChange("tours", "booking_changed", { booking_id: data.booking_id });
     }
     return res.json({ success: true, data });
   } catch (err) {

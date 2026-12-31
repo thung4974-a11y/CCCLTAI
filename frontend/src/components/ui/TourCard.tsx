@@ -6,6 +6,7 @@ import { MapPin } from 'lucide-react';
 
 export interface TourCardProps {
   id?: string | number;
+  code?: string;
   title: string;
   location: string;
   category?: string;
@@ -36,6 +37,8 @@ export interface TourCardProps {
 }
 
 export const TourCard: React.FC<TourCardProps> = ({
+  id,
+  code,
   title,
   location,
   category,
@@ -99,6 +102,11 @@ export const TourCard: React.FC<TourCardProps> = ({
             (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=800&q=80';
           }}
         />
+        {(code || id) && (
+          <span className="absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded bg-slate-900/80 text-white font-mono text-[11px] font-bold tracking-wider shadow-sm backdrop-blur-sm">
+            {code || `T${String(id).padStart(3, '0')}`}
+          </span>
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-60 pointer-events-none" />
 
         {/* Top Badges */}

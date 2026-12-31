@@ -34,6 +34,7 @@ import {
   getActiveScheduleCarPax,
 } from '../../utils/bookingPayment';
 import { toursApi, bookingsApi, uploadApi, employeesApi } from '../../lib/api';
+import { useRealtimeRefresh } from '../../lib/realtimeSync';
 import { DESTINATION_PRESETS } from '../../constants/destinations';
 import { exportToursList, exportCustomerList } from '../../utils/excelExport';
 import {
@@ -126,6 +127,7 @@ export interface SlotItem {
 
 export interface TourWithSlots {
   id: number;
+  code?: string;
   name: string;
   type: string;
   icon: string;
@@ -458,6 +460,7 @@ export default function FounderTours() {
 
             tourMap.set(normKey, {
               id: row.id,
+              code: row.code || `T${String(row.id).padStart(3, '0')}`,
               name: row.name || 'Tour Khám Phá',
               type: row.type || 'Trekking',
               icon: row.icon || '⛰️',
@@ -657,6 +660,10 @@ export default function FounderTours() {
     fetchHdvs();
   }, []);
 
+  useRealtimeRefresh(['tours', 'bookings'], () => {
+    fetchTours();
+  });
+
   // Synchronize activeTour and activeSlot with URL Search Params (supports browser back/forward & direct links)
   useEffect(() => {
     const tourParam = searchParams.get('tour');
@@ -689,14 +696,18 @@ export default function FounderTours() {
     return hasSlotsInMonth;
   });
 
-  // 2. Filter tours by search term and status
+  // 2. Filter tours by search term (supports Tour ID/Code like T001, name, location, HDV) and status
   const filteredTours = monthFilteredTours.filter((t) => {
     const matchStatus = !filterStatus || t.status === filterStatus;
+    const q = searchTerm.trim().toLowerCase();
+    const tourCode = ((t as any).code || `T${String(t.id).padStart(3, '0')}`).toLowerCase();
     const matchSearch =
-      !searchTerm ||
-      t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.loc.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.hdvs.some((h) => h.toLowerCase().includes(searchTerm.toLowerCase()));
+      !q ||
+      tourCode.includes(q) ||
+      String(t.id) === q ||
+      t.name.toLowerCase().includes(q) ||
+      t.loc.toLowerCase().includes(q) ||
+      t.hdvs.some((h) => h.toLowerCase().includes(q));
     return matchStatus && matchSearch;
   });
 
@@ -2134,7 +2145,7 @@ export default function FounderTours() {
                 <Search className="w-4 h-4 text-[#66736A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="Tìm tour, địa điểm, HDV phụ trách..."
+                  placeholder="Tìm theo mã (T001), tên tour, địa điểm, HDV..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F7FAF7] border border-[#E2E8E3] rounded-md text-[#17201A] placeholder:text-[#66736A]/70 focus:outline-none focus:border-[#166534] focus:bg-white transition-all"
@@ -2215,6 +2226,8 @@ export default function FounderTours() {
                     }`}
                   >
                     <TourCard
+                      id={t.id}
+                      code={(t as any).code}
                       title={t.name}
                       location={t.loc}
                       category={t.type}
@@ -2229,8 +2242,8 @@ export default function FounderTours() {
                       statusLabel={t.status === 'done' ? 'Đã hoàn thành' : countLabel}
                       onManage={() => handleSelectTour(t)}
                       onView={() => handleSelectTour(t)}
-                      onEdit={() => handleOpenEditTour(t)}
-                      onDelete={() => handleDeleteTour(t.id)}
+                      onEdit={user?.role === 'founder' ? () => handleOpenEditTour(t) : undefined}
+                      onDelete={user?.role === 'founder' ? () => handleDeleteTour(t.id) : undefined}
                     />
                   </div>
                 );

@@ -19,6 +19,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { toursApi, costsApi, uploadApi } from '../../lib/api';
+import { useRealtimeRefresh } from '../../lib/realtimeSync';
 
 interface HDVTour {
   id: number;
@@ -189,6 +190,10 @@ export default function HDVTours() {
     fetchTours();
   }, []);
 
+  useRealtimeRefresh(['tours', 'bookings'], () => {
+    fetchTours();
+  });
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -273,6 +278,8 @@ export default function HDVTours() {
                 }`}
               >
                 <TourCard
+                  id={t.id}
+                  code={(t as any).code}
                   title={t.name}
                   location={t.loc}
                   startDate={t.date}

@@ -23,6 +23,7 @@ const ROLE_ALLOWED_TOOLS = {
     "calculate_tour_quote",
     "get_weather_forecast",
     "plan_route",
+    "lookup_by_code",
   ]),
   nv_sale: new Set([
     "search_knowledge_base",
@@ -34,6 +35,7 @@ const ROLE_ALLOWED_TOOLS = {
     "get_my_commission_progress",
     "get_weather_forecast",
     "plan_route",
+    "lookup_by_code",
   ]),
   nv_hdv: new Set([
     "search_knowledge_base",
@@ -43,6 +45,7 @@ const ROLE_ALLOWED_TOOLS = {
     "get_weather_forecast",
     "plan_route",
     "get_tour_manifest_masked",
+    "lookup_by_code",
   ]),
   lead_sale: new Set([
     "search_knowledge_base",
@@ -57,6 +60,7 @@ const ROLE_ALLOWED_TOOLS = {
     "get_tour_manifest_masked",
     "get_finance_summary",
     "send_team_notification",
+    "lookup_by_code",
   ]),
   lead_hdv: new Set([
     "search_knowledge_base",
@@ -69,6 +73,7 @@ const ROLE_ALLOWED_TOOLS = {
     "suggest_hdv_assignment",
     "get_finance_summary",
     "send_team_notification",
+    "lookup_by_code",
   ]),
   operations: new Set([
     "search_knowledge_base",
@@ -82,7 +87,8 @@ const ROLE_ALLOWED_TOOLS = {
     "get_tour_manifest_masked",
     "suggest_hdv_assignment",
     "send_team_notification",
-    // Explicitly NO get_my_commission_progress and NO get_finance_summary
+    "lookup_by_code",
+    // Explicitly NO get_my_commission_progress, NO get_finance_summary, NO manage_tour_draft
   ]),
   founder: new Set([
     "search_knowledge_base",
@@ -98,6 +104,8 @@ const ROLE_ALLOWED_TOOLS = {
     "suggest_hdv_assignment",
     "get_finance_summary",
     "send_team_notification",
+    "lookup_by_code",
+    "manage_tour_draft",
   ]),
 };
 

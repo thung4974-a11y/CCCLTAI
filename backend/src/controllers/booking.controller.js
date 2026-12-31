@@ -3,6 +3,7 @@ const { encryptPII, maskCitizenId } = require('../utils/crypto.util');
 const { validateCapacity, validateEditCapacity } = require('../utils/scheduleFilter.util');
 const { canManageBooking } = require('../utils/bookingAccess.util');
 const { logAudit } = require('../utils/audit.util');
+const realtimeBus = require('../utils/realtimeBus');
 const {
   MAX_BILLS_PER_BOOKING,
   ensureBookingBillsTableReady,
@@ -385,6 +386,8 @@ exports.create = async (req, res, next) => {
     await conn.commit();
     conn.release();
 
+    realtimeBus.emitChange("bookings", "created", { id: bookingId, booking_code: bookingCode });
+    realtimeBus.emitChange("tours", "booking_changed", { booking_id: bookingId });
     return res.status(201).json({
       success: true,
       message: "Đã thêm khách hàng và tạo đặt chỗ thành công.",

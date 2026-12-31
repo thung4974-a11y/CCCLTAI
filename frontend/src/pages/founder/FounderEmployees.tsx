@@ -128,13 +128,17 @@ export default function FounderEmployees() {
     const isFounder = e.id === 1 || e.tier === '—' || e.level?.toLowerCase().includes('founder');
     const matchDept = !filterDept || (!isFounder && e.dept === filterDept);
     const matchTier = !filterTier || (!isFounder && e.tier === filterTier);
+    const q = searchTerm.trim().toLowerCase();
+    const empCode = ((e as any).employee_code || `NV${String(e.id).padStart(3, '0')}`).toLowerCase();
     const matchSearch =
-      !searchTerm ||
-      e.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      e.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      e.cccd.includes(searchTerm) ||
-      (e.team && e.team.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      e.level.toLowerCase().includes(searchTerm.toLowerCase());
+      !q ||
+      empCode.includes(q) ||
+      String(e.id) === q ||
+      e.name.toLowerCase().includes(q) ||
+      e.email.toLowerCase().includes(q) ||
+      e.cccd.includes(searchTerm.trim()) ||
+      (e.team && e.team.toLowerCase().includes(q)) ||
+      e.level.toLowerCase().includes(q);
     return matchDept && matchTier && matchSearch;
   });
 
@@ -328,7 +332,7 @@ export default function FounderEmployees() {
 
         <input
           type="text"
-          placeholder="Tìm kiếm..."
+          placeholder="Tìm mã NV001, tên, email, CCCD..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="border border-[#e4e3de] rounded-[6px] px-[11px] py-[6px] text-[12.5px] text-[#18181a] bg-white font-sans outline-none focus:border-[#1e8a5a] min-w-[240px]"
@@ -365,6 +369,9 @@ export default function FounderEmployees() {
                       </div>
                       <div>
                         <div className="font-semibold text-[#18181a] flex items-center gap-[6px]">
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            {(e as any).employee_code || `NV${String(e.id).padStart(3, '0')}`}
+                          </span>
                           <span>{e.name}</span>
                           {e.status === 'leave' && (
                             <span className="text-[10px] px-1.5 py-0.2 bg-gray-200 text-gray-700 rounded font-normal">

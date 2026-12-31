@@ -23,6 +23,24 @@ const {
 const { getVietnamToday, nextWeekendSaturday, addDaysIso, recomputeScheduleCountMemory } = require("../db/aiDataStore");
 const { stripAccents } = require("../rag/tokenizerVi");
 const { TelegramNotifier, ALLOWED_RECIPIENT_ALIASES, isAllowedRecipientAlias } = require("../notify/telegramNotifier");
+const { notifyTourEvent } = require("../../utils/tourTelegramNotify");
+const {
+  formatTourCode,
+  formatEmployeeCode,
+  normalizeCode,
+  parseTourIdentifier,
+  parseEmployeeIdentifier,
+  ensureEntityCodeColumns,
+} = require("../../utils/entityCode.util");
+
+function getLivePool() {
+  try {
+    const p = require("../../config/db");
+    return p && p.isConfigured ? p : null;
+  } catch (_) {
+    return null;
+  }
+}
 
 function formatVnd(val) {
   return `${Math.round(Number(val || 0)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}đ`;
@@ -555,6 +573,46 @@ const TOOL_DECLARATIONS = [
         message: { type: "STRING", description: "Nội dung thông báo (đã qua PII Guard)." },
       },
       required: ["recipient_alias", "message"],
+    },
+  },
+  {
+    name: "lookup_by_code",
+    risk_level: "read",
+    description: "Tra cứu nhanh Tour theo mã ID riêng (ví dụ: T001, T002) hoặc Nhân viên theo mã ID riêng (ví dụ: NV001, NV002 — chỉ dành cho nhân sự nội bộ).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        code: {
+          type: "STRING",
+          description: "Mã ID cần tra cứu: mã Tour (T001, T002...) hoặc mã Nhân viên (NV001, NV002...).",
+        },
+      },
+      required: ["code"],
+    },
+  },
+  {
+    name: "manage_tour_draft",
+    risk_level: "confirm",
+    description: "Chỉ dành cho Founder (chức vụ cao nhất): Tạo bản nháp HITL để Thêm tour mới (create), Sửa/đổi thông tin tour (update), hoặc Xóa tour (delete). Luôn cần Founder bấm Xác nhận mới ghi vào DB.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        operation: {
+          type: "STRING",
+          description: "Thao tác: 'create' (thêm tour), 'update' (sửa/đổi tour), hoặc 'delete' (xóa tour).",
+        },
+        tour_code: { type: "STRING", description: "Mã tour cần sửa/xóa (ví dụ T001) hoặc mã tùy chỉnh khi tạo mới." },
+        name: { type: "STRING", description: "Tên tour." },
+        location: { type: "STRING", description: "Địa điểm tuyến tour." },
+        type: { type: "STRING", description: "Loại tour (mặc định Trekking)." },
+        base_price: { type: "NUMBER", description: "Giá tự túc (VNĐ)." },
+        combo_price: { type: "NUMBER", description: "Giá combo có xe đưa đón (VNĐ)." },
+        medal_price: { type: "NUMBER", description: "Phụ phí huy chương (VNĐ)." },
+        max_pax: { type: "NUMBER", description: "Số lượng khách tối đa mỗi đợt." },
+        status: { type: "STRING", description: "Trạng thái tour (scheduled, completed, cancelled)." },
+        description: { type: "STRING", description: "Mô tả ngắn về tour." },
+      },
+      required: ["operation"],
     },
   },
 ];
@@ -1410,7 +1468,11 @@ class TourOSToolbox {
     const existing = await this.store.getDraft(draftId);
     if (!existing) throw new Error("NOT_FOUND: Không tìm thấy bản nháp hoặc đã hết hạn.");
     const isNotif = existing.action_type === "send_notification";
-    this._checkPerm(ctx, isNotif ? "send_team_notification" : "create_draft_booking");
+    const isManageTour = existing.action_type === "manage_tour";
+    this._checkPerm(
+      ctx,
+      isManageTour ? "manage_tour_draft" : isNotif ? "send_team_notification" : "create_draft_booking"
+    );
 
     return this.store.confirmDraftAtomic(draftId, async (draft, sharedConn = null) => {
       this._assertDraftActorAllowed(ctx, draft);
@@ -1478,6 +1540,186 @@ class TourOSToolbox {
           ignored_fields: ignoredFields,
           audit_logged: true,
           idempotent_replay: false,
+        };
+      }
+
+      if (draft.action_type === "manage_tour") {
+        if (ctx.role !== "founder") {
+          throw new Error("PERMISSION_DENIED: Chỉ chức vụ cao nhất (Founder) mới được xác nhận thêm/sửa/xóa Tour.");
+        }
+        const f = { ...(draft.fields || {}), ...(editedFields || {}) };
+        const op = String(f.operation || "create").toLowerCase();
+        const pool = getLivePool();
+        if (this.store.shouldUseLiveDb(ctx) && pool) {
+          await ensureEntityCodeColumns(pool);
+          if (op === "create") {
+            const name = String(f.name || "").trim();
+            const location = String(f.location || name).trim();
+            if (!name) throw new Error("VALIDATION_ERROR: Tên tour là bắt buộc.");
+            const [ins] = await pool.query(
+              `INSERT INTO tours (name, type, location, description, base_price, combo_price, medal_price, max_pax, created_by, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled')`,
+              [
+                name,
+                f.type || "Trekking",
+                location,
+                f.description || null,
+                Number(f.base_price) || 2500000,
+                Number(f.combo_price) || 0,
+                Number(f.medal_price) || 0,
+                Number(f.max_pax) || 20,
+                ctx.user_id || 1,
+              ]
+            );
+            const newId = ins.insertId;
+            const code = f.tour_code ? normalizeCode(f.tour_code) : formatTourCode(newId);
+            try {
+              await pool.query("UPDATE tours SET code = ? WHERE id = ?", [code, newId]);
+            } catch (_) {}
+            await this.store.writeAuditLog({
+              userId: ctx.user_id || null,
+              action: "CREATE_TOUR_AI_HITL",
+              targetEntity: "tours",
+              targetId: newId,
+              newValues: { code, name, location, base_price: Number(f.base_price) || 2500000 },
+              ipAddress,
+            });
+            const telegramNotification = await notifyTourEvent({
+              action: "created",
+              tourCode: code,
+              tourName: name,
+              location,
+              basePrice: Number(f.base_price) || 2500000,
+              comboPrice: Number(f.combo_price) || 0,
+              actorName: ctx.full_name || "Founder",
+              actorRole: ctx.role || "founder",
+              userId: ctx.user_id || 1,
+            });
+            return {
+              success: true,
+              action_type: "manage_tour",
+              operation: "create",
+              tour_id: newId,
+              tour_code: code,
+              tour_name: name,
+              telegram_notification: telegramNotification,
+              message: `Đã tạo tour mới "${name}" (Mã: ${code}) thành công!`,
+            };
+          }
+          if (op === "update") {
+            const parsed = parseTourIdentifier(f.tour_code || f.tour_id);
+            const [[existingTour]] = await pool.query(
+              `SELECT id, code, name FROM tours WHERE id = ? OR UPPER(COALESCE(code, '')) = ? LIMIT 1`,
+              [parsed.numericId || -1, parsed.code || ""]
+            );
+            if (!existingTour) throw new Error(`NOT_FOUND: Không tìm thấy tour "${f.tour_code || f.tour_id}".`);
+            await pool.query(
+              `UPDATE tours
+               SET name = COALESCE(?, name),
+                   location = COALESCE(?, location),
+                   type = COALESCE(?, type),
+                   description = COALESCE(?, description),
+                   base_price = COALESCE(?, base_price),
+                   combo_price = COALESCE(?, combo_price),
+                   medal_price = COALESCE(?, medal_price),
+                   max_pax = COALESCE(?, max_pax),
+                   status = COALESCE(?, status)
+               WHERE id = ?`,
+              [
+                f.name || null,
+                f.location || null,
+                f.type || null,
+                f.description || null,
+                f.base_price !== undefined && f.base_price !== "" ? Number(f.base_price) : null,
+                f.combo_price !== undefined && f.combo_price !== "" ? Number(f.combo_price) : null,
+                f.medal_price !== undefined && f.medal_price !== "" ? Number(f.medal_price) : null,
+                f.max_pax !== undefined && f.max_pax !== "" ? Number(f.max_pax) : null,
+                f.status || null,
+                existingTour.id,
+              ]
+            );
+            const code = existingTour.code || formatTourCode(existingTour.id);
+            await this.store.writeAuditLog({
+              userId: ctx.user_id || null,
+              action: "UPDATE_TOUR_AI_HITL",
+              targetEntity: "tours",
+              targetId: existingTour.id,
+              newValues: f,
+              ipAddress,
+            });
+            return {
+              success: true,
+              action_type: "manage_tour",
+              operation: "update",
+              tour_id: existingTour.id,
+              tour_code: code,
+              tour_name: f.name || existingTour.name,
+              message: `Đã cập nhật tour ${f.name || existingTour.name} (Mã: ${code}) thành công!`,
+            };
+          }
+          if (op === "delete") {
+            const parsed = parseTourIdentifier(f.tour_code || f.tour_id);
+            const [[existingTour]] = await pool.query(
+              `SELECT id, code, name FROM tours WHERE id = ? OR UPPER(COALESCE(code, '')) = ? LIMIT 1`,
+              [parsed.numericId || -1, parsed.code || ""]
+            );
+            if (!existingTour) throw new Error(`NOT_FOUND: Không tìm thấy tour "${f.tour_code || f.tour_id}".`);
+            const code = existingTour.code || formatTourCode(existingTour.id);
+            const [[bCnt]] = await pool.query(
+              `SELECT COUNT(*) as cnt FROM bookings b JOIN tour_schedules ts ON b.tour_schedule_id = ts.id WHERE ts.tour_id = ? AND b.status != 'cancelled'`,
+              [existingTour.id]
+            );
+            let softDeleted = false;
+            if (Number(bCnt?.cnt || 0) > 0) {
+              softDeleted = true;
+              await pool.query("UPDATE tours SET status = 'cancelled' WHERE id = ?", [existingTour.id]);
+              await pool.query("UPDATE tour_schedules SET status = 'cancelled' WHERE tour_id = ?", [existingTour.id]);
+            } else {
+              await pool.query("DELETE FROM tour_schedules WHERE tour_id = ?", [existingTour.id]);
+              await pool.query("DELETE FROM tours WHERE id = ?", [existingTour.id]);
+            }
+            await this.store.writeAuditLog({
+              userId: ctx.user_id || null,
+              action: "DELETE_TOUR_AI_HITL",
+              targetEntity: "tours",
+              targetId: existingTour.id,
+              newValues: { code, soft_deleted: softDeleted },
+              ipAddress,
+            });
+            const telegramNotification = await notifyTourEvent({
+              action: "deleted",
+              tourCode: code,
+              tourName: existingTour.name,
+              softDeleted,
+              actorName: ctx.full_name || "Founder",
+              actorRole: ctx.role || "founder",
+              userId: ctx.user_id || 1,
+            });
+            return {
+              success: true,
+              action_type: "manage_tour",
+              operation: "delete",
+              tour_id: existingTour.id,
+              tour_code: code,
+              tour_name: existingTour.name,
+              soft_deleted: softDeleted,
+              telegram_notification: telegramNotification,
+              message: softDeleted
+                ? `Tour ${existingTour.name} (${code}) đã có đơn đặt chỗ nên đã chuyển sang trạng thái đã hủy/lưu trữ.`
+                : `Đã xóa tour ${existingTour.name} (${code}) thành công!`,
+            };
+          }
+          throw new Error(`VALIDATION_ERROR: Thao tác tour không hợp lệ (${op}).`);
+        }
+
+        // Demo memory fallback
+        return {
+          success: true,
+          action_type: "manage_tour",
+          operation: op,
+          tour_code: f.tour_code || "T999",
+          tour_name: f.name || "Tour Demo",
+          message: `[Demo] Đã thực thi thao tác ${op} tour ${f.name || f.tour_code || ""} thành công!`,
         };
       }
 
@@ -2125,6 +2367,198 @@ class TourOSToolbox {
       pending_costs_count: pendingCount,
       pending_costs_amount: pendingAmount,
       data_source: "demo_memory",
+    };
+  }
+
+  // ── P3 #14: lookup_by_code (Tra cứu nhanh Tour T001 / Nhân viên NV001) ───
+  async lookup_by_code(ctx, { code }) {
+    this._checkPerm(ctx, "lookup_by_code");
+    const raw = normalizeCode(code);
+    if (!raw) return { found: false, message: "Vui lòng cung cấp mã Tour (ví dụ T001) hoặc mã Nhân viên (ví dụ NV001)." };
+
+    const isEmployeeCode = /^NV\d+$/i.test(raw);
+    if (isEmployeeCode) {
+      if (ctx.role === "guest") {
+        throw new Error("PERMISSION_DENIED: Khách vãng lai không có quyền tra cứu mã nhân viên nội bộ.");
+      }
+      const parsedEmp = parseEmployeeIdentifier(raw);
+      const pool = getLivePool();
+      if (this.store.shouldUseLiveDb(ctx) && pool) {
+        await ensureEntityCodeColumns(pool);
+        const [[emp]] = await pool.query(
+          `SELECT id, employee_code, full_name, email, phone, role, level, department, status
+           FROM users WHERE id = ? OR UPPER(COALESCE(employee_code, '')) = ? LIMIT 1`,
+          [parsedEmp.numericId || -1, parsedEmp.code || ""]
+        );
+        if (!emp) return { found: false, entity: "employee", code: raw, message: `Không tìm thấy nhân viên với mã ${raw}.` };
+        return {
+          found: true,
+          entity: "employee",
+          employee: {
+            id: emp.id,
+            employee_code: emp.employee_code || formatEmployeeCode(emp.id),
+            full_name: emp.full_name,
+            role: emp.role,
+            level: emp.level,
+            department: emp.department,
+            status: emp.status,
+            phone: emp.phone,
+            email: emp.email,
+          },
+          data_source: "live_mysql",
+        };
+      }
+      const emp = this.store.mem.users.find(
+        (u) => Number(u.id) === Number(parsedEmp.numericId) || formatEmployeeCode(u.id) === raw
+      );
+      if (!emp) return { found: false, entity: "employee", code: raw, message: `Không tìm thấy nhân viên với mã ${raw}.` };
+      return {
+        found: true,
+        entity: "employee",
+        employee: {
+          id: emp.id,
+          employee_code: formatEmployeeCode(emp.id),
+          full_name: emp.full_name,
+          role: emp.role,
+          level: emp.level,
+          department: emp.department,
+          status: emp.status,
+        },
+        data_source: "demo_memory",
+      };
+    }
+
+    // Tour lookup by T001 or numeric ID
+    const parsedTour = parseTourIdentifier(raw);
+    const pool = getLivePool();
+    if (this.store.shouldUseLiveDb(ctx) && pool) {
+      await ensureEntityCodeColumns(pool);
+      const [[tour]] = await pool.query(
+        `SELECT id, code, name, type, location, description, status, base_price, combo_price, medal_price, max_pax
+         FROM tours WHERE id = ? OR UPPER(COALESCE(code, '')) = ? LIMIT 1`,
+        [parsedTour.numericId || -1, parsedTour.code || ""]
+      );
+      if (!tour) return { found: false, entity: "tour", code: raw, message: `Không tìm thấy tour với mã ${raw}.` };
+      const [schedules] = await pool.query(
+        `SELECT id, label, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date,
+                max_pax, booked_pax, car_slots, booked_car_pax, base_price, combo_price, status
+         FROM tour_schedules WHERE tour_id = ? AND status != 'cancelled' ORDER BY start_date ASC LIMIT 5`,
+        [tour.id]
+      );
+      return {
+        found: true,
+        entity: "tour",
+        tour: {
+          id: tour.id,
+          code: tour.code || formatTourCode(tour.id),
+          name: tour.name,
+          type: tour.type,
+          location: tour.location,
+          status: tour.status,
+          base_price: Number(tour.base_price) || 0,
+          combo_price: Number(tour.combo_price) || 0,
+          medal_price: Number(tour.medal_price) || 0,
+          max_pax: Number(tour.max_pax) || 20,
+          schedules,
+        },
+        data_source: "live_mysql",
+      };
+    }
+
+    const tour = this.store.mem.tours.find(
+      (t) => Number(t.id) === Number(parsedTour.numericId) || formatTourCode(t.id) === raw
+    );
+    if (!tour) return { found: false, entity: "tour", code: raw, message: `Không tìm thấy tour với mã ${raw}.` };
+    return {
+      found: true,
+      entity: "tour",
+      tour: {
+        id: tour.id,
+        code: formatTourCode(tour.id),
+        name: tour.name,
+        location: tour.location,
+        status: tour.status,
+        base_price: Number(tour.base_price) || 0,
+        combo_price: Number(tour.combo_price) || 0,
+      },
+      data_source: "demo_memory",
+    };
+  }
+
+  // ── P3 #15: manage_tour_draft (Founder-only HITL Create / Update / Delete Tour) ──
+  async manage_tour_draft(ctx, args = {}) {
+    this._checkPerm(ctx, "manage_tour_draft");
+    if (ctx.role !== "founder") {
+      throw new Error("PERMISSION_DENIED: Chỉ chức vụ cao nhất (Founder) mới được phép thêm, sửa hoặc xóa Tour.");
+    }
+    const operation = String(args.operation || "").trim().toLowerCase();
+    if (!["create", "update", "delete"].includes(operation)) {
+      return { error: "Thao tác không hợp lệ. Chỉ hỗ trợ 'create' (thêm), 'update' (sửa/đổi) hoặc 'delete' (xóa)." };
+    }
+
+    const fields = {
+      operation,
+      tour_code: args.tour_code ? normalizeCode(args.tour_code) : "",
+      name: args.name ? String(args.name).trim() : "",
+      location: args.location ? String(args.location).trim() : "",
+      type: args.type || "Trekking",
+      base_price: args.base_price !== undefined ? Number(args.base_price) : undefined,
+      combo_price: args.combo_price !== undefined ? Number(args.combo_price) : undefined,
+      medal_price: args.medal_price !== undefined ? Number(args.medal_price) : undefined,
+      max_pax: args.max_pax !== undefined ? Number(args.max_pax) : undefined,
+      status: args.status || undefined,
+      description: args.description || undefined,
+    };
+
+    let existingTour = null;
+    const pool = getLivePool();
+    if ((operation === "update" || operation === "delete") && this.store.shouldUseLiveDb(ctx) && pool) {
+      await ensureEntityCodeColumns(pool);
+      const parsed = parseTourIdentifier(fields.tour_code);
+      const [rows] = await pool.query(
+        `SELECT id, code, name, location, base_price, combo_price, max_pax, status
+         FROM tours
+         WHERE id = ? OR UPPER(COALESCE(code, '')) = ? OR LOWER(name) LIKE ?
+         LIMIT 1`,
+        [parsed.numericId || -1, parsed.code || "", fields.name ? `%${fields.name.toLowerCase()}%` : "__none__"]
+      );
+      existingTour = rows[0] || null;
+      if (!existingTour) {
+        return { error: `Không tìm thấy tour "${fields.tour_code || fields.name}" để thực hiện thao tác ${operation}.` };
+      }
+      fields.tour_id = existingTour.id;
+      fields.tour_code = existingTour.code || formatTourCode(existingTour.id);
+      if (!fields.name) fields.name = existingTour.name;
+      if (!fields.location) fields.location = existingTour.location;
+    }
+
+    const draftId = `draft_tour_${crypto.randomBytes(5).toString("hex")}`;
+    const expiresAt = Date.now() + (config.hitlDraftTtlMinutes || 10) * 60 * 1000;
+    const opLabel = operation === "create" ? "THÊM TOUR MỚI" : operation === "update" ? "CẬP NHẬT TOUR" : "XÓA TOUR";
+    const summary = `${opLabel}: ${fields.name || fields.tour_code || "(Chưa có tên)"}${fields.tour_code ? ` [${fields.tour_code}]` : ""}`;
+
+    const draftPayload = {
+      draft_id: draftId,
+      action_type: "manage_tour",
+      status: "pending",
+      created_by: ctx.user_id || 1,
+      created_by_role: ctx.role,
+      expires_at: expiresAt,
+      fields,
+      existing_tour: existingTour,
+      summary,
+      hitl_required: true,
+    };
+
+    await this.store.saveDraft(draftPayload);
+    return {
+      draft_id: draftId,
+      action_type: "manage_tour",
+      operation,
+      summary,
+      fields,
+      hitl_draft: draftPayload,
+      message: `Đã tạo bản nháp [${summary}]. Vui lòng kiểm tra và bấm "Xác nhận" trên thẻ bên dưới để áp dụng ngay.`,
     };
   }
 }

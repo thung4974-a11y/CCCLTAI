@@ -30,15 +30,12 @@ const PERMISSION_MATRIX = {
   'dashboard:view_own': [ROLES.NV_SALE, ROLES.NV_HDV],
 
   // --- TOURS ---
-  // Founder & Operations: Toàn quyền Tạo/Sửa/Xóa Tour
-  // Leader Sale: Chỉ xem Tour để bán
-  // Leader HDV: Xem lịch trình, phân công HDV
-  // Sale: Xem tour có khách
-  // HDV: Xem tour được phân công
+  // Chỉ chức vụ cao nhất (Founder): Toàn quyền Tạo/Sửa/Xóa Tour
+  // Operations / Leader / Sale / HDV: Xem tour, lịch trình theo phạm vi
   'tour:read': [ROLES.FOUNDER, ROLES.LEAD_SALE, ROLES.LEAD_HDV, ROLES.NV_SALE, ROLES.NV_HDV, ROLES.OPERATIONS],
-  'tour:create': [ROLES.FOUNDER, ROLES.OPERATIONS],
-  'tour:update': [ROLES.FOUNDER, ROLES.OPERATIONS],
-  'tour:delete': [ROLES.FOUNDER, ROLES.OPERATIONS],
+  'tour:create': [ROLES.FOUNDER],
+  'tour:update': [ROLES.FOUNDER],
+  'tour:delete': [ROLES.FOUNDER],
   'tour:assign_guide': [ROLES.FOUNDER, ROLES.LEAD_HDV, ROLES.OPERATIONS],
 
   // --- CUSTOMERS ---

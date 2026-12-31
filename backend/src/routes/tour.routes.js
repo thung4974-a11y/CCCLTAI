@@ -72,7 +72,7 @@ router.delete(
 router.post(
   '/:id/cancel',
   authenticateToken,
-  requireRole(ROLES.FOUNDER, ROLES.OPERATIONS),
+  requireRole(ROLES.FOUNDER),
   tourCtrl.cancelTour
 );
 

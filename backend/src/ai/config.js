@@ -104,9 +104,12 @@ const config = {
   semanticCacheThresholdEmbedding: Number(process.env.SEMANTIC_CACHE_THRESHOLD_EMBEDDING || 0.86),
   semanticCacheThresholdFallback: Number(process.env.SEMANTIC_CACHE_THRESHOLD_FALLBACK || 0.50),
 
-  // Public Widget & Demo Console abuse protection
+  // Public Widget, Staff Copilot & Demo Console abuse protection + Prompt Limit
+  maxPromptChars: Number(process.env.AI_MAX_PROMPT_CHARS || 3000),
   publicWidgetRpm: Number(process.env.PUBLIC_WIDGET_RPM || 20),
   publicWidgetDailyTokenCap: Number(process.env.PUBLIC_WIDGET_DAILY_TOKEN_CAP || 50000),
+  staffChatRpm: Number(process.env.STAFF_AI_RPM || 30),
+  staffChatDailyTokenCap: Number(process.env.STAFF_AI_DAILY_TOKEN_CAP || 200000),
   demoAiRpm: Number(process.env.DEMO_AI_RPM || 30),
 
   // Retrieval out-of-scope rejection thresholds:

@@ -35,6 +35,7 @@ import {
 } from '../../utils/bookingPayment';
 import { getCommissionPolicy } from '../../constants/policy';
 import { uploadApi, toursApi, bookingsApi } from '../../lib/api';
+import { useRealtimeRefresh } from '../../lib/realtimeSync';
 import {
   CheckCircle2,
   UploadCloud,
@@ -370,6 +371,10 @@ export default function LeaderTourList() {
   useEffect(() => {
     fetchTours();
   }, []);
+
+  useRealtimeRefresh(['tours', 'bookings'], () => {
+    fetchTours();
+  });
 
   // Synchronize activeTour and activeSlot with URL Search Params (supports browser back/forward & direct links)
   useEffect(() => {
@@ -2024,8 +2029,9 @@ export default function LeaderTourList() {
 
   const filteredTours = monthFilteredTours.filter((t) => {
     if (!searchTerm.trim()) return true;
-    const q = searchTerm.toLowerCase();
-    return t.name.toLowerCase().includes(q) || t.loc.toLowerCase().includes(q);
+    const q = searchTerm.trim().toLowerCase();
+    const tourCode = ((t as any).code || `T${String(t.id).padStart(3, '0')}`).toLowerCase();
+    return tourCode.includes(q) || String(t.id) === q || t.name.toLowerCase().includes(q) || t.loc.toLowerCase().includes(q);
   });
 
   return (
@@ -2059,7 +2065,7 @@ export default function LeaderTourList() {
             <Search className="w-4 h-4 text-[#66736A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Tìm tour, địa điểm..."
+              placeholder="Tìm theo mã (T001), tên tour, địa điểm..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F7FAF7] border border-[#E2E8E3] rounded-md text-[#17201A] placeholder:text-[#66736A]/70 focus:outline-none focus:border-[#166534] focus:bg-white transition-all"
@@ -2083,6 +2089,8 @@ export default function LeaderTourList() {
             return (
               <TourCard
                 key={t.id}
+                id={t.id}
+                code={(t as any).code}
                 title={t.name}
                 location={t.loc}
                 startDate={t.date}

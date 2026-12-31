@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle2, AlertTriangle, Shield, Loader2, XCircle, Clock, Send } from 'lucide-react';
 import { confirmHitlDraft, cancelHitlDraft, type HitlDraft } from './aiApi';
+import { emitLocalDataChange } from '../../lib/realtimeSync';
 
 interface Props {
   draft: HitlDraft;
@@ -18,6 +19,7 @@ const RECIPIENT_OPTIONS = [
 
 export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, demoMode }) => {
   const isNotification = draft.action_type === 'send_notification';
+  const isManageTour = draft.action_type === 'manage_tour';
 
   const [fields, setFields] = useState<Record<string, any>>(
     isNotification
@@ -25,6 +27,20 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
           recipient_alias: draft.fields.recipient_alias || 'ops_group',
           title: draft.fields.title || 'Thông báo nội bộ TourOS',
           message: draft.fields.message || '',
+        }
+      : isManageTour
+      ? {
+          operation: draft.fields.operation || 'create',
+          tour_code: draft.fields.tour_code || '',
+          tour_id: draft.fields.tour_id || '',
+          name: draft.fields.name || '',
+          location: draft.fields.location || '',
+          type: draft.fields.type || 'Trekking',
+          base_price: draft.fields.base_price ?? '',
+          combo_price: draft.fields.combo_price ?? '',
+          medal_price: draft.fields.medal_price ?? '',
+          max_pax: draft.fields.max_pax ?? 20,
+          status: draft.fields.status || 'scheduled',
         }
       : {
           full_name: draft.fields.full_name || '',
@@ -82,6 +98,12 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
         { demoMode }
       );
       setConfirmed(res);
+      if (isManageTour) {
+        emitLocalDataChange('tours', res?.operation || 'updated', { id: res?.tour_id, code: res?.tour_code });
+      } else if (!isNotification) {
+        emitLocalDataChange('bookings', 'created', { id: res?.booking_id });
+        emitLocalDataChange('tours', 'booking_changed', { id: res?.booking_id });
+      }
     } catch (e: any) {
       setError(e.message || 'Không thể xác nhận bản nháp.');
     } finally {
@@ -140,6 +162,21 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
       );
     }
 
+    if (isManageTour) {
+      return (
+        <div className="mt-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+          <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{confirmed.message || 'Đã cập nhật Tour thành công (HITL Verified)'}</span>
+          </div>
+          {confirmed.tour_code && (
+            <div>Mã Tour: <strong className="font-mono">{confirmed.tour_code}</strong> · Tên: <strong>{confirmed.tour_name}</strong></div>
+          )}
+          <div className="text-[11px] text-emerald-700">Dữ liệu trên giao diện đã tự động đồng bộ tức thì (không cần F5).</div>
+        </div>
+      );
+    }
+
     return (
       <div className="mt-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
         <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
@@ -165,6 +202,8 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
           <span>
             {isNotification
               ? `Thẻ xác nhận HITL (Telegram) — ${draft.draft_id}`
+              : isManageTour
+              ? `Thẻ xác nhận Founder (Tour) — ${draft.draft_id}`
               : `Thẻ xác nhận HITL — Bản nháp ${draft.draft_id}`}
           </span>
         </div>
@@ -184,7 +223,7 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
         </div>
       </div>
 
-      {draft.warnings?.length > 0 && (
+      {Array.isArray(draft.warnings) && draft.warnings.length > 0 && (
         <div className="space-y-1">
           {draft.warnings.map((w, i) => (
             <div key={i} className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-white/70 p-1.5 rounded border border-amber-200">
@@ -231,6 +270,59 @@ export const BookingDraftActionCard: React.FC<Props> = ({ draft, role, userId, d
               className="mt-0.5 w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs disabled:bg-slate-100"
             />
           </label>
+        </div>
+      ) : isManageTour ? (
+        <div className="space-y-2">
+          <div className="px-2 py-1.5 rounded bg-white border border-amber-200 text-[11px] font-semibold text-amber-900">
+            Thao tác: {fields.operation === 'create' ? 'THÊM TOUR MỚI' : fields.operation === 'update' ? 'CẬP NHẬT / ĐỔI TOUR' : 'XÓA TOUR'}
+            {fields.tour_code ? ` · Mã: ${fields.tour_code}` : ' (Mã tự động sinh T00X)'}
+          </div>
+          {fields.operation === 'delete' ? (
+            <div className="p-2 rounded bg-red-50 border border-red-200 text-red-800 text-[11px]">
+              Xác nhận xóa tour <strong>{fields.name}</strong> ({fields.tour_code}). Nếu tour đã có đơn đặt chỗ, hệ thống sẽ chuyển sang trạng thái lưu trữ/hủy để bảo toàn doanh thu.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[10px] text-slate-600 font-medium">Tên Tour</span>
+                <input
+                  value={fields.name}
+                  disabled={isExpired}
+                  onChange={(e) => setFields({ ...fields, name: e.target.value })}
+                  className="mt-0.5 w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs disabled:bg-slate-100"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-600 font-medium">Địa điểm</span>
+                <input
+                  value={fields.location}
+                  disabled={isExpired}
+                  onChange={(e) => setFields({ ...fields, location: e.target.value })}
+                  className="mt-0.5 w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs disabled:bg-slate-100"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-600 font-medium">Giá tự túc (VNĐ)</span>
+                <input
+                  type="number"
+                  value={fields.base_price}
+                  disabled={isExpired}
+                  onChange={(e) => setFields({ ...fields, base_price: e.target.value })}
+                  className="mt-0.5 w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs disabled:bg-slate-100"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-600 font-medium">Giá Combo xe (VNĐ)</span>
+                <input
+                  type="number"
+                  value={fields.combo_price}
+                  disabled={isExpired}
+                  onChange={(e) => setFields({ ...fields, combo_price: e.target.value })}
+                  className="mt-0.5 w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs disabled:bg-slate-100"
+                />
+              </label>
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
